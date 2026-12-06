@@ -1,0 +1,89 @@
+# applytrack
+
+A small Go REST API for tracking job applications. It's built so an AI agent can record each application the moment it submits one.
+
+I use Claude to help me apply for jobs. Every application it sends is saved here through the API, so I always know where each one stands: applied, screening, interviewing, offer, rejected or withdrawn. I can also see how many I send each week.
+
+## Highlights
+
+- **Go standard library only for HTTP.** Routing uses Go 1.22+ `net/http` patterns, with no web framework.
+- **PostgreSQL** through `pgx`. The SQL migrations are embedded in the binary and run when the service starts.
+- **Safe for agents to retry.** A unique index on `job_url` means the same posting can't be saved twice. A repeated save gets `409 Conflict`.
+- **API-key auth** using a constant-time comparison. `/healthz` is the only route that doesn't need a key.
+- **Production basics:** structured JSON logs (`log/slog`), panic recovery, request size limits, strict JSON decoding, server timeouts, and graceful shutdown on `SIGTERM`.
+- **Tests at two levels.** HTTP tests run against an in-memory store. Integration tests run against real Postgres, in CI too.
+- A **~20 MB distroless Docker image** that runs as a non-root user.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Agent[Claude / curl / dashboard] -->|Bearer API key| API
+    subgraph API[applytrack]
+        H[httpapi<br/>routing, auth, validation] --> S[(applications.Store)]
+    end
+    S -->|pgx| PG[(PostgreSQL)]
+    S -.->|tests / quick runs| MEM[in-memory store]
+```
+
+```
+cmd/api/              entrypoint: config, wiring, graceful shutdown
+internal/applications domain model, validation, Store interface, in-memory store
+internal/postgres     pgx Store + embedded migrations
+internal/httpapi      handlers, middleware, HTTP tests
+```
+
+## API
+
+All `/v1` routes require `Authorization: Bearer $API_KEY`.
+
+| Method | Path | Purpose |
+| ------ | ---- | ------- |
+| GET | `/healthz` | Liveness check, and whether the database is reachable |
+| POST | `/v1/applications` | Record an application (`company` and `role` are required) |
+| GET | `/v1/applications?status=&company=&limit=&offset=` | List applications, newest first |
+| GET | `/v1/applications/{id}` | Fetch one application |
+| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source` or `location` |
+| DELETE | `/v1/applications/{id}` | Remove an application |
+| GET | `/v1/stats` | Totals by status, and the last 8 weeks of applications |
+
+```bash
+curl -X POST localhost:8080/v1/applications \
+  -H "Authorization: Bearer dev-key" \
+  -d '{"company":"Acme","role":"Backend Engineer (Go)","job_url":"https://acme.example/jobs/42","source":"linkedin"}'
+
+curl -X PATCH localhost:8080/v1/applications/1 \
+  -H "Authorization: Bearer dev-key" \
+  -d '{"status":"interviewing","notes":"Onsite Thursday"}'
+
+curl -H "Authorization: Bearer dev-key" localhost:8080/v1/stats
+# {"total":1,"by_status":{"interviewing":1},"weekly":[{"week_start":"2026-11-30","count":1}]}
+```
+
+Errors are always JSON: `{"error": "...", "field": "..."}`, with status 400, 401, 404, 409 or 500.
+
+## Run locally
+
+Requires Go 1.27 or later. Docker is needed only if you want Postgres.
+
+```bash
+make run-mem            # in-memory store on :8080, API key "dev-key"
+make run                # starts a Postgres container, then runs the API against it
+make up                 # runs the API and Postgres both in containers
+make test               # unit and HTTP tests
+make test-integration   # includes the Postgres integration test
+```
+
+Configuration (see `.env.example`):
+
+- `API_KEY`: required.
+- `DATABASE_URL`: leave it empty to use the in-memory store.
+- `PORT`: defaults to 8080.
+
+## Roadmap
+
+- [ ] Deploy (free tier): Neon for Postgres, with the container on Render or Cloud Run
+- [ ] MCP server, so Claude can log and update applications as a native tool
+- [ ] Follow-up reminders (`follow_up_at`, plus a "due" endpoint)
+- [ ] Dashboard page on my portfolio site
+- [ ] Portfolio contact-form endpoint (replacing client-side EmailJS)
