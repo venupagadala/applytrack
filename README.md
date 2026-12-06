@@ -67,8 +67,9 @@ Errors are always JSON: `{"error": "...", "field": "..."}`, with status 400, 401
 Requires Go 1.27 or later. Docker is needed only if you want Postgres.
 
 ```bash
+make run                # uses .env (e.g. a Neon DATABASE_URL); copy .env.example to start
+make run-local          # starts a Postgres container, then runs the API against it
 make run-mem            # in-memory store on :8080, API key "dev-key"
-make run                # starts a Postgres container, then runs the API against it
 make up                 # runs the API and Postgres both in containers
 make test               # unit and HTTP tests
 make test-integration   # includes the Postgres integration test

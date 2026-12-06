@@ -1,18 +1,25 @@
-DB_URL ?= postgres://applytrack:applytrack@localhost:5432/applytrack?sslmode=disable
+# .env (git-ignored) holds DATABASE_URL, API_KEY, PORT. Values must be unquoted.
+-include .env
+export
 
-.PHONY: run run-mem test test-integration db-up up down vet
+LOCAL_DB_URL := postgres://applytrack:applytrack@localhost:5432/applytrack?sslmode=disable
+
+.PHONY: run run-local run-mem test test-integration db-up up down vet
+
+run:                ## run with settings from .env (Neon)
+	go run ./cmd/api
+
+run-local: db-up    ## run against the local Postgres container
+	API_KEY=dev-key DATABASE_URL="$(LOCAL_DB_URL)" go run ./cmd/api
 
 run-mem:            ## run with the in-memory store
-	API_KEY=dev-key go run ./cmd/api
-
-run: db-up          ## run against the local Postgres container
-	API_KEY=dev-key DATABASE_URL="$(DB_URL)" go run ./cmd/api
+	API_KEY=dev-key DATABASE_URL= go run ./cmd/api
 
 test:
 	go test -race ./...
 
 test-integration: db-up
-	TEST_DATABASE_URL="$(DB_URL)" go test -race -count=1 ./...
+	TEST_DATABASE_URL="$(LOCAL_DB_URL)" go test -race -count=1 ./...
 
 vet:
 	go vet ./...
