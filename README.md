@@ -1,5 +1,9 @@
 # applytrack
 
+[![ci](https://github.com/venupagadala/applytrack/actions/workflows/ci.yml/badge.svg)](https://github.com/venupagadala/applytrack/actions/workflows/ci.yml)
+
+**Live:** https://applytrack-6a8r.onrender.com/healthz. It's deployed on Render (Docker), with Postgres on Neon. On the free tier the service sleeps when idle, so the first request after a while takes about 30 seconds.
+
 A small Go REST API for tracking job applications. It's built so an AI agent can record each application the moment it submits one.
 
 I use Claude to help me apply for jobs. Every application it sends is saved here through the API, so I always know where each one stands: applied, screening, interviewing, offer, rejected or withdrawn. I can also see how many I send each week.
@@ -83,7 +87,7 @@ Configuration (see `.env.example`):
 
 ## Roadmap
 
-- [ ] Deploy (free tier): Neon for Postgres, with the container on Render or Cloud Run
+- [x] Deploy (free tier): Neon for Postgres, with the container on Render
 - [ ] MCP server, so Claude can log and update applications as a native tool
 - [ ] Follow-up reminders (`follow_up_at`, plus a "due" endpoint)
 - [ ] Dashboard page on my portfolio site
