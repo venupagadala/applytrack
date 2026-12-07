@@ -153,6 +153,7 @@ func (p Patch) Validate() error {
 type ListFilter struct {
 	Status  Status
 	Company string // case-insensitive substring
+	JobURL  string // exact match
 	Limit   int
 	Offset  int
 }

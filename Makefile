@@ -4,7 +4,7 @@ export
 
 LOCAL_DB_URL := postgres://applytrack:applytrack@localhost:5432/applytrack?sslmode=disable
 
-.PHONY: run run-local run-mem test test-integration db-up up down vet
+.PHONY: install-mcp run run-local run-mem test test-integration db-up up down vet
 
 run:                ## run with settings from .env (Neon)
 	go run ./cmd/api
@@ -32,3 +32,6 @@ up:                 ## API + Postgres in containers
 
 down:
 	docker compose down
+
+install-mcp:        ## build the MCP server into $(go env GOPATH)/bin
+	go install ./cmd/applytrack-mcp

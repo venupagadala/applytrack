@@ -22,7 +22,9 @@ I use Claude to help me apply for jobs. Every application it sends is saved here
 
 ```mermaid
 flowchart LR
-    Agent[Claude / curl / dashboard] -->|Bearer API key| API
+    Claude[Claude] -->|MCP stdio| MCP[applytrack-mcp]
+    MCP -->|HTTPS + API key| API
+    Agent[curl / dashboard] -->|Bearer API key| API
     subgraph API[applytrack]
         H[httpapi<br/>routing, auth, validation] --> S[(applications.Store)]
     end
@@ -35,6 +37,9 @@ cmd/api/              entrypoint: config, wiring, graceful shutdown
 internal/applications domain model, validation, Store interface, in-memory store
 internal/postgres     pgx Store + embedded migrations
 internal/httpapi      handlers, middleware, HTTP tests
+internal/client       typed Go client for the API
+internal/mcpserver    MCP tools for AI agents
+cmd/applytrack-mcp    MCP server binary (stdio)
 ```
 
 ## API
@@ -45,7 +50,7 @@ All `/v1` routes require `Authorization: Bearer $API_KEY`.
 | ------ | ---- | ------- |
 | GET | `/healthz` | Liveness check, and whether the database is reachable |
 | POST | `/v1/applications` | Record an application (`company` and `role` are required) |
-| GET | `/v1/applications?status=&company=&limit=&offset=` | List applications, newest first |
+| GET | `/v1/applications?status=&company=&job_url=&limit=&offset=` | List applications, newest first |
 | GET | `/v1/applications/{id}` | Fetch one application |
 | PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source` or `location` |
 | DELETE | `/v1/applications/{id}` | Remove an application |
@@ -65,6 +70,29 @@ curl -H "Authorization: Bearer dev-key" localhost:8080/v1/stats
 ```
 
 Errors are always JSON: `{"error": "...", "field": "..."}`, with status 400, 401, 404, 409 or 500.
+
+## MCP server: Claude logs applications itself
+
+`cmd/applytrack-mcp` is an [MCP](https://modelcontextprotocol.io) server built with the official Go SDK. It gives an AI agent four tools, and each one calls the REST API above:
+
+| Tool | What the agent uses it for |
+| ---- | -------------------------- |
+| `log_application` | Record a job right after applying. A retry is safe: an already-logged `job_url` returns the existing record with `already_logged: true` |
+| `update_application` | Change the status or notes when a recruiter replies or an interview is booked |
+| `list_applications` | Look up applications. Filtering by `job_url` answers "have I already applied to this job?" |
+| `get_stats` | Summarize the search: totals by stage and applications per week |
+
+Install it and register it with Claude Code:
+
+```bash
+make install-mcp
+claude mcp add applytrack --scope user \
+  -e APPLYTRACK_URL=https://applytrack-6a8r.onrender.com \
+  -e APPLYTRACK_API_KEY=<your key> \
+  -- "$(go env GOPATH)/bin/applytrack-mcp"
+```
+
+The tests cover the whole chain in one process: MCP client → MCP tool → HTTP client → API handler → store (`internal/mcpserver`).
 
 ## Run locally
 
@@ -88,7 +116,7 @@ Configuration (see `.env.example`):
 ## Roadmap
 
 - [x] Deploy (free tier): Neon for Postgres, with the container on Render
-- [ ] MCP server, so Claude can log and update applications as a native tool
+- [x] MCP server, so Claude can log and update applications as a native tool
 - [ ] Follow-up reminders (`follow_up_at`, plus a "due" endpoint)
 - [ ] Dashboard page on my portfolio site
 - [ ] Portfolio contact-form endpoint (replacing client-side EmailJS)

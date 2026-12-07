@@ -81,6 +81,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	f := applications.ListFilter{
 		Status:  applications.Status(q.Get("status")),
 		Company: strings.TrimSpace(q.Get("company")),
+		JobURL:  strings.TrimSpace(q.Get("job_url")),
 		Limit:   50,
 	}
 	if f.Status != "" && !f.Status.Valid() {

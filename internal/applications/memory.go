@@ -66,6 +66,9 @@ func (m *MemoryStore) List(_ context.Context, f ListFilter) ([]Application, erro
 		if f.Status != "" && a.Status != f.Status {
 			continue
 		}
+		if f.JobURL != "" && a.JobURL != f.JobURL {
+			continue
+		}
 		if company != "" && !strings.Contains(strings.ToLower(a.Company), company) {
 			continue
 		}

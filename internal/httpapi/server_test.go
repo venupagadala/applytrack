@@ -92,6 +92,11 @@ func TestApplicationLifecycle(t *testing.T) {
 		t.Fatalf("filtered list = %d %v", code, list)
 	}
 
+	code, list = do(t, srv, "GET", "/v1/applications?job_url=https://acme.example/jobs/1", "", true)
+	if code != http.StatusOK || len(list["items"].([]any)) != 1 {
+		t.Fatalf("job_url list = %d %v", code, list)
+	}
+
 	code, stats := do(t, srv, "GET", "/v1/stats", "", true)
 	if code != http.StatusOK || stats["total"].(float64) != 1 {
 		t.Fatalf("stats = %d %v", code, stats)

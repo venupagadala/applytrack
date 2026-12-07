@@ -108,9 +108,10 @@ func (s *Store) List(ctx context.Context, f applications.ListFilter) ([]applicat
 		SELECT `+columns+` FROM applications
 		WHERE ($1 = '' OR status = $1)
 		  AND ($2 = '' OR company ILIKE '%' || $2 || '%')
+		  AND ($5 = '' OR job_url = $5)
 		ORDER BY applied_at DESC, id DESC
 		LIMIT $3 OFFSET $4`,
-		string(f.Status), escapeLike(f.Company), limit, f.Offset)
+		string(f.Status), escapeLike(f.Company), limit, f.Offset, f.JobURL)
 	if err != nil {
 		return nil, err
 	}
