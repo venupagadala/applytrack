@@ -20,7 +20,7 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-const columns = `id, company, role, job_url, source, location, status, notes, applied_at, created_at, updated_at`
+const columns = `id, company, role, job_url, source, location, status, notes, applied_at, created_at, updated_at, action, action_note, action_due, thread_url`
 
 // Store is a pgx-backed applications.Store.
 type Store struct {
@@ -48,41 +48,77 @@ func (s *Store) Close() { s.pool.Close() }
 // Ping checks the database is reachable (used by /healthz).
 func (s *Store) Ping(ctx context.Context) error { return s.pool.Ping(ctx) }
 
-// Migrate applies the embedded SQL files in name order. Each file is idempotent.
+// Migrate applies embedded SQL files that have not run yet, in name order,
+// each in its own transaction, recording them in schema_migrations.
 func (s *Store) Migrate(ctx context.Context) error {
+	if _, err := s.pool.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    TEXT PRIMARY KEY,
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT now())`); err != nil {
+		return err
+	}
 	entries, err := fs.ReadDir(migrationsFS, "migrations")
 	if err != nil {
 		return err
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, e := range entries {
-		sql, err := migrationsFS.ReadFile("migrations/" + e.Name())
-		if err != nil {
-			return err
-		}
-		if _, err := s.pool.Exec(ctx, string(sql)); err != nil {
+		if err := s.applyMigration(ctx, e.Name()); err != nil {
 			return fmt.Errorf("migration %s: %w", e.Name(), err)
 		}
 	}
 	return nil
 }
 
+func (s *Store) applyMigration(ctx context.Context, name string) error {
+	sql, err := migrationsFS.ReadFile("migrations/" + name)
+	if err != nil {
+		return err
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	// Serialize concurrent instances starting at once.
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(727274)`); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT DO NOTHING`, name)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return nil // already applied
+	}
+	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func scanApplication(row pgx.Row) (applications.Application, error) {
 	var a applications.Application
-	var status string
+	var status, action string
 	err := row.Scan(&a.ID, &a.Company, &a.Role, &a.JobURL, &a.Source, &a.Location,
-		&status, &a.Notes, &a.AppliedAt, &a.CreatedAt, &a.UpdatedAt)
-	a.Status = applications.Status(status)
+		&status, &a.Notes, &a.AppliedAt, &a.CreatedAt, &a.UpdatedAt,
+		&action, &a.ActionNote, &a.ActionDue, &a.ThreadURL)
+	a.Status, a.Action = applications.Status(status), applications.Action(action)
 	a.AppliedAt, a.CreatedAt, a.UpdatedAt = a.AppliedAt.UTC(), a.CreatedAt.UTC(), a.UpdatedAt.UTC()
+	if a.ActionDue != nil {
+		due := a.ActionDue.UTC()
+		a.ActionDue = &due
+	}
 	return a, err
 }
 
 func (s *Store) Create(ctx context.Context, in applications.NewApplication) (applications.Application, error) {
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO applications (company, role, job_url, source, location, status, notes, applied_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()))
+		INSERT INTO applications (company, role, job_url, source, location, status, notes, applied_at,
+			action, action_note, action_due, thread_url)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12)
 		RETURNING `+columns,
-		in.Company, in.Role, in.JobURL, in.Source, in.Location, string(in.Status), in.Notes, in.AppliedAt)
+		in.Company, in.Role, in.JobURL, in.Source, in.Location, string(in.Status), in.Notes, in.AppliedAt,
+		string(in.Action), in.ActionNote, in.ActionDue, in.ThreadURL)
 	a, err := scanApplication(row)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -109,9 +145,10 @@ func (s *Store) List(ctx context.Context, f applications.ListFilter) ([]applicat
 		WHERE ($1 = '' OR status = $1)
 		  AND ($2 = '' OR company ILIKE '%' || $2 || '%')
 		  AND ($5 = '' OR job_url = $5)
-		ORDER BY applied_at DESC, id DESC
+		  AND (NOT $6::bool OR (action <> '' AND status NOT IN ('rejected','withdrawn')))
+		ORDER BY (CASE WHEN $6::bool THEN action_due END) ASC NULLS LAST, applied_at DESC, id DESC
 		LIMIT $3 OFFSET $4`,
-		string(f.Status), escapeLike(f.Company), limit, f.Offset, f.JobURL)
+		string(f.Status), escapeLike(f.Company), limit, f.Offset, f.JobURL, f.Attention)
 	if err != nil {
 		return nil, err
 	}
@@ -133,6 +170,11 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 		v := string(*p.Status)
 		status = &v
 	}
+	var action *string
+	if p.Action != nil {
+		v := string(*p.Action)
+		action = &v
+	}
 	var role *string
 	if p.Role != nil {
 		v := strings.TrimSpace(*p.Role)
@@ -145,10 +187,14 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 			location   = COALESCE($4, location),
 			status     = COALESCE($5, status),
 			notes      = COALESCE($6, notes),
+			action      = COALESCE($7, action),
+			action_note = CASE WHEN $7::text = '' THEN '' ELSE COALESCE($8, action_note) END,
+			action_due  = CASE WHEN $7::text = '' THEN NULL ELSE COALESCE($9, action_due) END,
+			thread_url  = COALESCE($10, thread_url),
 			updated_at = now()
 		WHERE id = $1
 		RETURNING `+columns,
-		id, role, p.Source, p.Location, status, p.Notes))
+		id, role, p.Source, p.Location, status, p.Notes, action, p.ActionNote, p.ActionDue, p.ThreadURL))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return applications.Application{}, applications.ErrNotFound
 	}
@@ -185,6 +231,14 @@ func (s *Store) Stats(ctx context.Context) (applications.Stats, error) {
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		return st, err
+	}
+
+	if err := s.pool.QueryRow(ctx, `
+		SELECT count(*) FILTER (WHERE open),
+		       count(*) FILTER (WHERE open AND action_due < now())
+		FROM (SELECT action_due, action <> '' AND status NOT IN ('rejected','withdrawn') AS open
+		      FROM applications) t`).Scan(&st.Attention, &st.Overdue); err != nil {
 		return st, err
 	}
 

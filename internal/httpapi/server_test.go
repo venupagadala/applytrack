@@ -144,3 +144,58 @@ func TestValidation(t *testing.T) {
 		t.Fatalf("bad id = %d, want 400", code)
 	}
 }
+
+func TestAttentionLifecycle(t *testing.T) {
+	srv := newTestServer(t)
+	_, a := do(t, srv, "POST", "/v1/applications",
+		`{"company":"Acme","role":"SWE","action":"assessment","action_note":"HackerRank","action_due":"2020-01-01T00:00:00Z","thread_url":"https://mail.google.com/mail/u/0/#inbox/abc"}`, true)
+	_, b := do(t, srv, "POST", "/v1/applications", `{"company":"Beta","role":"SWE","action":"reply"}`, true)
+	do(t, srv, "POST", "/v1/applications", `{"company":"Gamma","role":"SWE"}`, true)
+	do(t, srv, "POST", "/v1/applications", `{"company":"Delta","role":"SWE","status":"rejected","action":"reply"}`, true)
+
+	code, list := do(t, srv, "GET", "/v1/applications?attention=true", "", true)
+	items := list["items"].([]any)
+	if code != http.StatusOK || len(items) != 2 || items[0].(map[string]any)["company"] != "Acme" {
+		t.Fatalf("attention list = %d %v (want Acme first, Beta second; rejected excluded)", code, list)
+	}
+
+	_, stats := do(t, srv, "GET", "/v1/stats", "", true)
+	if stats["attention"].(float64) != 2 || stats["overdue"].(float64) != 1 {
+		t.Fatalf("stats = %v, want attention 2 overdue 1", stats)
+	}
+
+	code, cleared := do(t, srv, "PATCH", "/v1/applications/"+strconv.Itoa(int(a["id"].(float64))), `{"action":""}`, true)
+	if code != http.StatusOK || cleared["action"] != nil || cleared["action_note"] != nil || cleared["action_due"] != nil {
+		t.Fatalf("clear action = %d %v", code, cleared)
+	}
+	if cleared["thread_url"] == nil {
+		t.Fatalf("clearing the action must keep thread_url: %v", cleared)
+	}
+	if code, _ := do(t, srv, "PATCH", "/v1/applications/"+strconv.Itoa(int(b["id"].(float64))), `{"action":"panic"}`, true); code != http.StatusBadRequest {
+		t.Fatalf("bad action = %d, want 400", code)
+	}
+}
+
+func TestCORS(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	srv := httptest.NewServer(New(applications.NewMemoryStore(), testKey, log, "https://ui.example"))
+	t.Cleanup(srv.Close)
+
+	pre := func(origin string) *http.Response {
+		req, _ := http.NewRequest(http.MethodOptions, srv.URL+"/v1/applications", nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", "PATCH")
+		res, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res
+	}
+	if res := pre("https://ui.example"); res.StatusCode != http.StatusNoContent || res.Header.Get("Access-Control-Allow-Origin") != "https://ui.example" {
+		t.Fatalf("allowed preflight = %d %q", res.StatusCode, res.Header.Get("Access-Control-Allow-Origin"))
+	}
+	if res := pre("https://evil.example"); res.Header.Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("unlisted origin got CORS headers")
+	}
+}

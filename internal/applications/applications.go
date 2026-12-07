@@ -17,6 +17,7 @@ type Status string
 const (
 	StatusApplied      Status = "applied"
 	StatusScreening    Status = "screening"
+	StatusAssessment   Status = "assessment"
 	StatusInterviewing Status = "interviewing"
 	StatusOffer        Status = "offer"
 	StatusRejected     Status = "rejected"
@@ -25,7 +26,7 @@ const (
 
 // AllStatuses lists every valid status in pipeline order.
 var AllStatuses = []Status{
-	StatusApplied, StatusScreening, StatusInterviewing,
+	StatusApplied, StatusScreening, StatusAssessment, StatusInterviewing,
 	StatusOffer, StatusRejected, StatusWithdrawn,
 }
 
@@ -33,6 +34,34 @@ var AllStatuses = []Status{
 func (s Status) Valid() bool {
 	for _, v := range AllStatuses {
 		if s == v {
+			return true
+		}
+	}
+	return false
+}
+
+// Action is something the user has to do for an application (reply, take an
+// assessment, attend an interview, follow up). Empty means nothing is pending.
+type Action string
+
+const (
+	ActionNone       Action = ""
+	ActionReply      Action = "reply"
+	ActionAssessment Action = "assessment"
+	ActionInterview  Action = "interview"
+	ActionFollowUp   Action = "follow_up"
+)
+
+// AllActions lists every non-empty action.
+var AllActions = []Action{ActionReply, ActionAssessment, ActionInterview, ActionFollowUp}
+
+// Valid reports whether a is a known action or empty.
+func (a Action) Valid() bool {
+	if a == ActionNone {
+		return true
+	}
+	for _, v := range AllActions {
+		if a == v {
 			return true
 		}
 	}
@@ -52,6 +81,16 @@ type Application struct {
 	AppliedAt time.Time `json:"applied_at"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
+
+	Action     Action     `json:"action,omitempty"`
+	ActionNote string     `json:"action_note,omitempty"`
+	ActionDue  *time.Time `json:"action_due,omitempty"`
+	ThreadURL  string     `json:"thread_url,omitempty"`
+}
+
+// NeedsAttention reports whether the application has a pending action and is still open.
+func (a Application) NeedsAttention() bool {
+	return a.Action != ActionNone && a.Status != StatusRejected && a.Status != StatusWithdrawn
 }
 
 // NewApplication is the input for creating an application.
@@ -64,6 +103,11 @@ type NewApplication struct {
 	Status    Status     `json:"status"`
 	Notes     string     `json:"notes"`
 	AppliedAt *time.Time `json:"applied_at"`
+
+	Action     Action     `json:"action"`
+	ActionNote string     `json:"action_note"`
+	ActionDue  *time.Time `json:"action_due"`
+	ThreadURL  string     `json:"thread_url"`
 }
 
 // Normalize trims whitespace and fills defaults.
@@ -74,8 +118,13 @@ func (n *NewApplication) Normalize() {
 	n.Source = strings.TrimSpace(n.Source)
 	n.Location = strings.TrimSpace(n.Location)
 	n.Notes = strings.TrimSpace(n.Notes)
+	n.ActionNote = strings.TrimSpace(n.ActionNote)
+	n.ThreadURL = strings.TrimSpace(n.ThreadURL)
 	if n.Status == "" {
 		n.Status = StatusApplied
+	}
+	if n.Action == ActionNone {
+		n.ActionNote, n.ActionDue = "", nil
 	}
 }
 
@@ -104,22 +153,47 @@ func (n NewApplication) Validate() error {
 	if !n.Status.Valid() {
 		return invalidStatus()
 	}
+	return validateAction(&n.Action, &n.ActionNote, &n.ThreadURL)
+}
+
+func validateAction(action *Action, note, threadURL *string) error {
+	if action != nil && !action.Valid() {
+		return invalidAction()
+	}
+	if note != nil {
+		if err := maxLen("action_note", *note, 1000); err != nil {
+			return err
+		}
+	}
+	if threadURL != nil && *threadURL != "" {
+		return validURL("thread_url", *threadURL)
+	}
 	return nil
 }
 
 // Patch is a partial update; nil fields are left unchanged.
+// Setting Action to "" clears the action together with its note and due date.
 type Patch struct {
-	Role     *string `json:"role"`
-	Source   *string `json:"source"`
-	Location *string `json:"location"`
-	Status   *Status `json:"status"`
-	Notes    *string `json:"notes"`
+	Role     *string `json:"role,omitempty"`
+	Source   *string `json:"source,omitempty"`
+	Location *string `json:"location,omitempty"`
+	Status   *Status `json:"status,omitempty"`
+	Notes    *string `json:"notes,omitempty"`
+
+	Action     *Action    `json:"action,omitempty"`
+	ActionNote *string    `json:"action_note,omitempty"`
+	ActionDue  *time.Time `json:"action_due,omitempty"`
+	ThreadURL  *string    `json:"thread_url,omitempty"`
 }
 
 // Empty reports whether the patch changes nothing.
 func (p Patch) Empty() bool {
-	return p.Role == nil && p.Source == nil && p.Location == nil && p.Status == nil && p.Notes == nil
+	return p.Role == nil && p.Source == nil && p.Location == nil && p.Status == nil && p.Notes == nil &&
+		p.Action == nil && p.ActionNote == nil && p.ActionDue == nil && p.ThreadURL == nil
 }
+
+// ClearsAction reports whether the patch removes the pending action.
+func (p Patch) ClearsAction() bool { return p.Action != nil && *p.Action == ActionNone }
 
 // Validate checks the fields that are set.
 func (p Patch) Validate() error {
@@ -146,7 +220,7 @@ func (p Patch) Validate() error {
 	if p.Status != nil && !p.Status.Valid() {
 		return invalidStatus()
 	}
-	return nil
+	return validateAction(p.Action, p.ActionNote, p.ThreadURL)
 }
 
 // ListFilter narrows a List call.
@@ -154,8 +228,10 @@ type ListFilter struct {
 	Status  Status
 	Company string // case-insensitive substring
 	JobURL  string // exact match
-	Limit   int
-	Offset  int
+	// Attention keeps only open applications with a pending action, soonest due first.
+	Attention bool
+	Limit     int
+	Offset    int
 }
 
 // WeekCount is the number of applications sent in the week starting WeekStart (Monday, UTC).
@@ -169,6 +245,9 @@ type Stats struct {
 	Total    int            `json:"total"`
 	ByStatus map[Status]int `json:"by_status"`
 	Weekly   []WeekCount    `json:"weekly"` // last 8 weeks, newest first
+
+	Attention int `json:"attention"` // open applications with a pending action
+	Overdue   int `json:"overdue"`   // of those, past their due date
 }
 
 // Store persists applications.
@@ -219,6 +298,14 @@ func validURL(field, v string) error {
 		return &ValidationError{field, "must be an absolute http(s) URL"}
 	}
 	return nil
+}
+
+func invalidAction() error {
+	names := make([]string, len(AllActions))
+	for i, a := range AllActions {
+		names[i] = string(a)
+	}
+	return &ValidationError{"action", "must be empty or one of " + strings.Join(names, ", ")}
 }
 
 func invalidStatus() error {

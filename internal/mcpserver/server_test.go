@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -76,6 +77,17 @@ func TestToolsEndToEnd(t *testing.T) {
 		t.Fatalf("update = %+v %+v", upd, res.Content)
 	}
 
+	flagged, res := call[applications.Application](t, cs, "update_application",
+		map[string]any{"id": first.Application.ID, "action": "assessment", "action_note": "CodeSignal", "action_due": "2030-01-15"})
+	if res.IsError || flagged.Action != applications.ActionAssessment || flagged.ActionDue == nil ||
+		flagged.ActionDue.In(time.Local).Format("2006-01-02 15:04") != "2030-01-15 23:59" {
+		t.Fatalf("flag = %+v %+v", flagged, res.Content)
+	}
+	att, res := call[ListOutput](t, cs, "list_applications", map[string]any{"attention": true})
+	if res.IsError || len(att.Items) != 1 {
+		t.Fatalf("attention = %+v %+v", att, res.Content)
+	}
+
 	list, res := call[ListOutput](t, cs, "list_applications", map[string]any{"status": "interviewing"})
 	if res.IsError || len(list.Items) != 1 {
 		t.Fatalf("list = %+v %+v", list, res.Content)
@@ -97,6 +109,7 @@ func TestToolErrorsAreReportedToTheAgent(t *testing.T) {
 		"missing id":     {"update_application", map[string]any{"id": 999, "status": "offer"}},
 		"empty update":   {"update_application", map[string]any{"id": 1}},
 		"missing fields": {"log_application", map[string]any{"company": "A"}},
+		"bad due date":   {"update_application", map[string]any{"id": 1, "action": "reply", "action_due": "next week"}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

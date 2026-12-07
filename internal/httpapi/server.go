@@ -27,7 +27,8 @@ type server struct {
 }
 
 // New returns the API handler. Every /v1 route requires "Authorization: Bearer <apiKey>".
-func New(store applications.Store, apiKey string, log *slog.Logger) http.Handler {
+// corsOrigins lists browser origins (e.g. the dashboard's URL) allowed to call the API.
+func New(store applications.Store, apiKey string, log *slog.Logger, corsOrigins ...string) http.Handler {
 	s := &server{store: store, apiKey: apiKey, log: log}
 	mux := http.NewServeMux()
 
@@ -41,7 +42,7 @@ func New(store applications.Store, apiKey string, log *slog.Logger) http.Handler
 	mux.Handle("DELETE /v1/applications/{id}", authed(s.delete))
 	mux.Handle("GET /v1/stats", authed(s.stats))
 
-	return recoverPanics(log, logRequests(log, mux))
+	return recoverPanics(log, logRequests(log, cors(corsOrigins, mux)))
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
@@ -79,10 +80,11 @@ func (s *server) create(w http.ResponseWriter, r *http.Request) {
 func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	f := applications.ListFilter{
-		Status:  applications.Status(q.Get("status")),
-		Company: strings.TrimSpace(q.Get("company")),
-		JobURL:  strings.TrimSpace(q.Get("job_url")),
-		Limit:   50,
+		Status:    applications.Status(q.Get("status")),
+		Company:   strings.TrimSpace(q.Get("company")),
+		JobURL:    strings.TrimSpace(q.Get("job_url")),
+		Attention: q.Get("attention") == "true",
+		Limit:     50,
 	}
 	if f.Status != "" && !f.Status.Valid() {
 		s.fail(w, &applications.ValidationError{Field: "status", Message: "unknown status"})

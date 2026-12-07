@@ -66,6 +66,9 @@ func (c *Client) List(ctx context.Context, f applications.ListFilter) ([]applica
 	if f.JobURL != "" {
 		q.Set("job_url", f.JobURL)
 	}
+	if f.Attention {
+		q.Set("attention", "true")
+	}
 	if f.Limit > 0 {
 		q.Set("limit", strconv.Itoa(f.Limit))
 	}

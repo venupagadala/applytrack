@@ -6,12 +6,14 @@
 
 A small Go REST API for tracking job applications. It's built so an AI agent can record each application the moment it submits one.
 
-I use Claude to help me apply for jobs. Every application it sends is saved here through the API, so I always know where each one stands: applied, screening, interviewing, offer, rejected or withdrawn. I can also see how many I send each week.
+I use Claude to help me apply for jobs. Every application it sends is saved here through the API, so I always know where each one stands: applied, screening, assessment, interviewing, offer, rejected or withdrawn. I can also see how many I send each week.
+
+The API also tracks **what needs my attention**: an email waiting for my reply, an assessment to finish, an interview to prepare for, or a recruiter to follow up with. Each item has a due date and a link to the email, so nothing slips. A private dashboard (a separate repo) shows these first.
 
 ## Highlights
 
 - **Go standard library only for HTTP.** Routing uses Go 1.22+ `net/http` patterns, with no web framework.
-- **PostgreSQL** through `pgx`. The SQL migrations are embedded in the binary and run when the service starts.
+- **PostgreSQL** through `pgx`. Versioned SQL migrations are embedded in the binary. On startup, the service applies any that haven't run, each in its own transaction, and records them in `schema_migrations`. An advisory lock stops two instances from migrating at the same time.
 - **Safe for agents to retry.** A unique index on `job_url` means the same posting can't be saved twice. A repeated save gets `409 Conflict`.
 - **API-key auth** using a constant-time comparison. `/healthz` is the only route that doesn't need a key.
 - **Production basics:** structured JSON logs (`log/slog`), panic recovery, request size limits, strict JSON decoding, server timeouts, and graceful shutdown on `SIGTERM`.
@@ -51,10 +53,11 @@ All `/v1` routes require `Authorization: Bearer $API_KEY`.
 | GET | `/healthz` | Liveness check, and whether the database is reachable |
 | POST | `/v1/applications` | Record an application (`company` and `role` are required) |
 | GET | `/v1/applications?status=&company=&job_url=&limit=&offset=` | List applications, newest first |
+| GET | `/v1/applications?attention=true` | Applications that need my attention, soonest due first (rejected and withdrawn are left out) |
 | GET | `/v1/applications/{id}` | Fetch one application |
-| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source` or `location` |
+| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source`, `location`, `action`, `action_note`, `action_due` or `thread_url`. Setting `"action": ""` marks the item done |
 | DELETE | `/v1/applications/{id}` | Remove an application |
-| GET | `/v1/stats` | Totals by status, and the last 8 weeks of applications |
+| GET | `/v1/stats` | Totals by status, the last 8 weeks of applications, and counts of items needing attention or overdue |
 
 ```bash
 curl -X POST localhost:8080/v1/applications \
@@ -112,11 +115,13 @@ Configuration (see `.env.example`):
 - `API_KEY`: required.
 - `DATABASE_URL`: leave it empty to use the in-memory store.
 - `PORT`: defaults to 8080.
+- `CORS_ORIGINS`: a comma-separated list of browser origins allowed to call the API, such as the dashboard URL.
 
 ## Roadmap
 
 - [x] Deploy (free tier): Neon for Postgres, with the container on Render
 - [x] MCP server, so Claude can log and update applications as a native tool
-- [ ] Follow-up reminders (`follow_up_at`, plus a "due" endpoint)
-- [ ] Dashboard page on my portfolio site
+- [x] Attention items: replies, assessments, interviews and follow-ups, with due dates
+- [x] Private dashboard (separate repo)
+- [ ] Scheduled Gmail sweep that flags new attention items automatically
 - [ ] Portfolio contact-form endpoint (replacing client-side EmailJS)

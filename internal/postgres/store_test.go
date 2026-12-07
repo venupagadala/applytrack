@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/venupagadala/applytrack/internal/applications"
 )
@@ -59,6 +60,34 @@ func TestStoreAgainstPostgres(t *testing.T) {
 	stats, err := s.Stats(ctx)
 	if err != nil || stats.Total != 1 || stats.ByStatus[applications.StatusOffer] != 1 || len(stats.Weekly) != 1 {
 		t.Fatalf("stats = %+v, %v", stats, err)
+	}
+
+	// Attention items: open + pending action, soonest due first.
+	past := time.Now().Add(-time.Hour)
+	act := applications.ActionAssessment
+	note := "HackerRank"
+	if _, err := s.Update(ctx, a.ID, applications.Patch{Action: &act, ActionNote: &note, ActionDue: &past}); err != nil {
+		t.Fatal(err)
+	}
+	b, err := s.Create(ctx, applications.NewApplication{Company: "Beta", Role: "SWE", Status: applications.StatusApplied, Action: applications.ActionReply})
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := s.List(ctx, applications.ListFilter{Attention: true})
+	if err != nil || len(att) != 2 || att[0].ID != a.ID || att[0].ActionNote != "HackerRank" {
+		t.Fatalf("attention list = %+v, %v", att, err)
+	}
+	stats, err = s.Stats(ctx)
+	if err != nil || stats.Attention != 2 || stats.Overdue != 1 {
+		t.Fatalf("attention stats = %+v, %v", stats, err)
+	}
+	none := applications.ActionNone
+	got, err = s.Update(ctx, a.ID, applications.Patch{Action: &none})
+	if err != nil || got.Action != "" || got.ActionNote != "" || got.ActionDue != nil {
+		t.Fatalf("clear action = %+v, %v", got, err)
+	}
+	if err := s.Delete(ctx, b.ID); err != nil {
+		t.Fatal(err)
 	}
 
 	if err := s.Delete(ctx, a.ID); err != nil {
