@@ -53,11 +53,11 @@ All `/v1` routes require `Authorization: Bearer $API_KEY`.
 | GET | `/healthz` | Health check, including whether the database is reachable |
 | GET | `/livez` | Liveness only. It never touches the database, so the uptime pinger keeps the web service awake without keeping the database awake |
 | POST | `/v1/follow-ups/run` | Flag stale applications for follow-up now, instead of waiting for the background job |
-| POST | `/v1/applications` | Record an application (`company` and `role` are required) |
+| POST | `/v1/applications` | Record an application (`company` and `role` are required). Optional `contact_name` (max 200 characters) and `contact_email` (one plain address such as `name@example.com`, max 254) record the recruiter; both are omitted from responses when empty, and an empty string in a PATCH clears them |
 | GET | `/v1/applications?status=&company=&job_url=&limit=&offset=` | List applications, newest first |
 | GET | `/v1/applications?attention=true` | Applications that need my attention, soonest due first (rejected and withdrawn are left out) |
 | GET | `/v1/applications/{id}` | Fetch one application |
-| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source`, `location`, `action`, `action_note`, `action_due` or `thread_url`. Setting `"action": ""` marks the item done |
+| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source`, `location`, `action`, `action_note`, `action_due`, `thread_url`, `contact_name` or `contact_email`. Setting `"action": ""` marks the item done |
 | DELETE | `/v1/applications/{id}` | Remove an application |
 | GET | `/v1/stats` | Totals by status, the last 8 weeks of applications, and counts of items needing attention or overdue |
 

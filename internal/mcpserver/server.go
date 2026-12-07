@@ -48,6 +48,9 @@ type LogInput struct {
 	ActionNote string `json:"action_note,omitempty" jsonschema:"short description of the pending action, e.g. 'HackerRank test, 90 min'"`
 	ActionDue  string `json:"action_due,omitempty" jsonschema:"when the action is due: YYYY-MM-DD (end of that day, local time) or RFC3339"`
 	ThreadURL  string `json:"thread_url,omitempty" jsonschema:"link to the related email thread"`
+
+	ContactName  string `json:"contact_name,omitempty" jsonschema:"recruiter or hiring contact's name, max 200 characters"`
+	ContactEmail string `json:"contact_email,omitempty" jsonschema:"recruiter or hiring contact's email: one plain address like name@example.com, no display name"`
 }
 
 // LogOutput is the result of log_application.
@@ -69,6 +72,9 @@ type UpdateInput struct {
 	ActionNote *string `json:"action_note,omitempty" jsonschema:"short description of the pending action"`
 	ActionDue  *string `json:"action_due,omitempty" jsonschema:"when the action is due: YYYY-MM-DD (end of that day, local time) or RFC3339"`
 	ThreadURL  *string `json:"thread_url,omitempty" jsonschema:"link to the related email thread"`
+
+	ContactName  *string `json:"contact_name,omitempty" jsonschema:"recruiter or hiring contact's name; pass an empty string to clear it"`
+	ContactEmail *string `json:"contact_email,omitempty" jsonschema:"recruiter or hiring contact's email: one plain address like name@example.com, no display name; pass an empty string to clear it"`
 }
 
 // ListInput is the input of list_applications.
@@ -103,12 +109,13 @@ func New(c *client.Client, version string) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "log_application",
-		Description: "Record a job application the user just submitted. Safe to retry: an already-logged job_url returns the existing record with already_logged=true.",
+		Description: "Record a job application the user just submitted, with the recruiter's contact_name and contact_email when known. Safe to retry: an already-logged job_url returns the existing record with already_logged=true.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in LogInput) (*mcp.CallToolResult, LogOutput, error) {
 		na := applications.NewApplication{
 			Company: in.Company, Role: in.Role, JobURL: in.JobURL, Source: in.Source,
 			Location: in.Location, Notes: in.Notes, Status: applications.Status(in.Status),
 			Action: applications.Action(in.Action), ActionNote: in.ActionNote, ThreadURL: in.ThreadURL,
+			ContactName: in.ContactName, ContactEmail: in.ContactEmail,
 		}
 		if in.ActionDue != "" {
 			due, err := parseDue(in.ActionDue)
@@ -133,10 +140,11 @@ func New(c *client.Client, version string) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "update_application",
-		Description: "Update an application's status, notes or pending action, e.g. when a recruiter replies, an assessment arrives or an interview is scheduled. Status is " + statusHelp + ". Action is " + actionHelp + ". action_due: " + dueHelp + ". thread_url: " + threadHelp + ".",
+		Description: "Update an application's status, notes or pending action, e.g. when a recruiter replies, an assessment arrives or an interview is scheduled. Status is " + statusHelp + ". Action is " + actionHelp + ". action_due: " + dueHelp + ". thread_url: " + threadHelp + ". contact_name and contact_email save the recruiter's contact; an empty string clears either.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in UpdateInput) (*mcp.CallToolResult, applications.Application, error) {
 		p := applications.Patch{Notes: in.Notes, Role: in.Role, Location: in.Location, Source: in.Source,
-			ActionNote: in.ActionNote, ThreadURL: in.ThreadURL}
+			ActionNote: in.ActionNote, ThreadURL: in.ThreadURL,
+			ContactName: in.ContactName, ContactEmail: in.ContactEmail}
 		if in.Status != nil {
 			st := applications.Status(*in.Status)
 			p.Status = &st

@@ -52,6 +52,7 @@ func (m *MemoryStore) Create(_ context.Context, in NewApplication) (Application,
 		Source: in.Source, Location: in.Location, Status: in.Status, Notes: in.Notes,
 		AppliedAt: applied, CreatedAt: now, UpdatedAt: now,
 		Action: in.Action, ActionNote: in.ActionNote, ActionDue: utcPtr(in.ActionDue), ThreadURL: in.ThreadURL,
+		ContactName: in.ContactName, ContactEmail: in.ContactEmail,
 	}
 	m.items[a.ID] = a
 	return a, nil
@@ -147,6 +148,12 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	}
 	if p.ThreadURL != nil {
 		a.ThreadURL = *p.ThreadURL
+	}
+	if p.ContactName != nil {
+		a.ContactName = *p.ContactName
+	}
+	if p.ContactEmail != nil {
+		a.ContactEmail = *p.ContactEmail
 	}
 	if p.ClearsAction() {
 		a.ActionNote, a.ActionDue = "", nil

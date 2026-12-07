@@ -20,7 +20,7 @@ import (
 //go:embed migrations/*.sql
 var migrationsFS embed.FS
 
-const columns = `id, company, role, job_url, source, location, status, notes, applied_at, created_at, updated_at, action, action_note, action_due, thread_url`
+const columns = `id, company, role, job_url, source, location, status, notes, applied_at, created_at, updated_at, action, action_note, action_due, thread_url, contact_name, contact_email`
 
 // Store is a pgx-backed applications.Store.
 type Store struct {
@@ -101,7 +101,7 @@ func scanApplication(row pgx.Row) (applications.Application, error) {
 	var status, action string
 	err := row.Scan(&a.ID, &a.Company, &a.Role, &a.JobURL, &a.Source, &a.Location,
 		&status, &a.Notes, &a.AppliedAt, &a.CreatedAt, &a.UpdatedAt,
-		&action, &a.ActionNote, &a.ActionDue, &a.ThreadURL)
+		&action, &a.ActionNote, &a.ActionDue, &a.ThreadURL, &a.ContactName, &a.ContactEmail)
 	a.Status, a.Action = applications.Status(status), applications.Action(action)
 	a.AppliedAt, a.CreatedAt, a.UpdatedAt = a.AppliedAt.UTC(), a.CreatedAt.UTC(), a.UpdatedAt.UTC()
 	if a.ActionDue != nil {
@@ -114,11 +114,11 @@ func scanApplication(row pgx.Row) (applications.Application, error) {
 func (s *Store) Create(ctx context.Context, in applications.NewApplication) (applications.Application, error) {
 	row := s.pool.QueryRow(ctx, `
 		INSERT INTO applications (company, role, job_url, source, location, status, notes, applied_at,
-			action, action_note, action_due, thread_url)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12)
+			action, action_note, action_due, thread_url, contact_name, contact_email)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12, $13, $14)
 		RETURNING `+columns,
 		in.Company, in.Role, in.JobURL, in.Source, in.Location, string(in.Status), in.Notes, in.AppliedAt,
-		string(in.Action), in.ActionNote, in.ActionDue, in.ThreadURL)
+		string(in.Action), in.ActionNote, in.ActionDue, in.ThreadURL, in.ContactName, in.ContactEmail)
 	a, err := scanApplication(row)
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
@@ -191,10 +191,13 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 			action_note = CASE WHEN $7::text = '' THEN '' ELSE COALESCE($8, action_note) END,
 			action_due  = CASE WHEN $7::text = '' THEN NULL ELSE COALESCE($9, action_due) END,
 			thread_url  = COALESCE($10, thread_url),
+			contact_name  = COALESCE($11, contact_name),
+			contact_email = COALESCE($12, contact_email),
 			updated_at = now()
 		WHERE id = $1
 		RETURNING `+columns,
-		id, role, p.Source, p.Location, status, p.Notes, action, p.ActionNote, p.ActionDue, p.ThreadURL))
+		id, role, p.Source, p.Location, status, p.Notes, action, p.ActionNote, p.ActionDue, p.ThreadURL,
+		p.ContactName, p.ContactEmail))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return applications.Application{}, applications.ErrNotFound
 	}

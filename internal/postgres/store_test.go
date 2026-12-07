@@ -90,6 +90,26 @@ func TestStoreAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// Recruiter contact: set on create, patch one field, clear.
+	c, err := s.Create(ctx, applications.NewApplication{Company: "Gamma", Role: "SWE", Status: applications.StatusApplied,
+		ContactName: "Kanchan", ContactEmail: "k@example.com"})
+	if err != nil || c.ContactName != "Kanchan" || c.ContactEmail != "k@example.com" {
+		t.Fatalf("create with contact = %+v, %v", c, err)
+	}
+	email := "new@example.com"
+	got, err = s.Update(ctx, c.ID, applications.Patch{ContactEmail: &email})
+	if err != nil || got.ContactEmail != email || got.ContactName != "Kanchan" {
+		t.Fatalf("patch contact = %+v, %v", got, err)
+	}
+	empty := ""
+	got, err = s.Update(ctx, c.ID, applications.Patch{ContactName: &empty, ContactEmail: &empty})
+	if err != nil || got.ContactName != "" || got.ContactEmail != "" || got.Company != "Gamma" {
+		t.Fatalf("clear contact = %+v, %v", got, err)
+	}
+	if err := s.Delete(ctx, c.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if err := s.Delete(ctx, a.ID); err != nil {
 		t.Fatal(err)
 	}
