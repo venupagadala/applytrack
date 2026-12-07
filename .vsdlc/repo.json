@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "kind": "own",
+  "mainBranch": "main",
+  "remotes": {
+    "origin": "https://github.com/venupagadala/applytrack.git"
+  },
+  "verify": "go vet ./... && go test ./...",
+  "autonomy": "L2",
+  "attribution": false
+}
