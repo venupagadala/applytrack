@@ -365,7 +365,7 @@ func validEmail(field, v string) error {
 		return &ValidationError{field, "must be at most 254 characters"}
 	}
 	addr, err := mail.ParseAddress(v)
-	if err != nil || addr.Name != "" || addr.Address != v {
+	if err != nil || addr.Address != v {
 		return &ValidationError{field, "must be a plain email address such as name@example.com"}
 	}
 	return nil
