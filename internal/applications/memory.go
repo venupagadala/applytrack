@@ -14,13 +14,22 @@ type MemoryStore struct {
 	mu     sync.Mutex
 	nextID int64
 	items  map[int64]Application
+	nudges map[int64]nudge
 	now    func() time.Time
+}
+
+type nudge struct {
+	count int
+	at    time.Time
 }
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{items: map[int64]Application{}, now: time.Now}
+	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]nudge{}, now: time.Now}
 }
+
+// SetClock replaces the store's clock (for tests).
+func (m *MemoryStore) SetClock(now func() time.Time) { m.now = now }
 
 func (m *MemoryStore) Create(_ context.Context, in NewApplication) (Application, error) {
 	m.mu.Lock()
@@ -190,4 +199,42 @@ func utcPtr(t *time.Time) *time.Time {
 	}
 	u := t.UTC()
 	return &u
+}
+
+func (m *MemoryStore) FlagFollowUps(_ context.Context, p FollowUpPolicy) ([]Application, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := m.now().UTC()
+
+	busy := map[string]bool{}
+	for _, a := range m.items {
+		if a.NeedsAttention() {
+			busy[a.Company] = true
+		}
+	}
+	oldest := map[string]Application{}
+	for _, a := range m.items {
+		n := m.nudges[a.ID]
+		last := a.AppliedAt
+		if n.count > 0 {
+			last = n.at
+		}
+		if (a.Status != StatusApplied && a.Status != StatusScreening) || a.Action != ActionNone ||
+			n.count >= p.MaxNudges || !last.Before(now.Add(-p.After)) || busy[a.Company] || UnknownCompany(a.Company) {
+			continue
+		}
+		if o, ok := oldest[a.Company]; !ok || a.AppliedAt.Before(o.AppliedAt) || (a.AppliedAt.Equal(o.AppliedAt) && a.ID < o.ID) {
+			oldest[a.Company] = a
+		}
+	}
+	out := []Application{}
+	for _, a := range oldest {
+		due := now.Add(p.DueIn)
+		a.Action, a.ActionNote, a.ActionDue, a.UpdatedAt = ActionFollowUp, FollowUpNote(a.Source, p.After), &due, now
+		m.items[a.ID] = a
+		m.nudges[a.ID] = nudge{count: m.nudges[a.ID].count + 1, at: now}
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
 }

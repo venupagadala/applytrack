@@ -20,7 +20,7 @@ import (
 func connect(t *testing.T) *mcp.ClientSession {
 	t.Helper()
 	ctx := context.Background()
-	api := httptest.NewServer(httpapi.New(applications.NewMemoryStore(), "k", slog.New(slog.NewTextHandler(io.Discard, nil))))
+	api := httptest.NewServer(httpapi.New(applications.NewMemoryStore(), slog.New(slog.NewTextHandler(io.Discard, nil)), httpapi.Config{APIKey: "k"}))
 	t.Cleanup(api.Close)
 
 	ct, st := mcp.NewInMemoryTransports()

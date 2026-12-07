@@ -97,3 +97,79 @@ func TestStoreAgainstPostgres(t *testing.T) {
 		t.Fatalf("get after delete err = %v", err)
 	}
 }
+
+func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY`); err != nil {
+		t.Fatal(err)
+	}
+	daysAgo := func(d int) *time.Time { t := time.Now().AddDate(0, 0, -d); return &t }
+	mk := func(company, source string, d int, action applications.Action) applications.Application {
+		a, err := s.Create(ctx, applications.NewApplication{Company: company, Role: "SWE", Source: source,
+			Status: applications.StatusApplied, Action: action, AppliedAt: daysAgo(d)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	oldest := mk("Amazon", "", 20, "")
+	mk("Amazon", "", 15, "")
+	mk("Fresh", "", 2, "")
+	mk("Busy", "", 30, "")
+	mk("Busy", "", 1, applications.ActionReply)
+	mk("Unknown employer (via Indeed)", "", 30, "")
+	agency := mk("Agency", "recruiter-email", 12, "")
+
+	p := applications.FollowUpPolicy{After: 10 * 24 * time.Hour, MaxNudges: 2, DueIn: 48 * time.Hour}
+	flagged, err := s.FlagFollowUps(ctx, p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[int64]applications.Application{}
+	for _, a := range flagged {
+		ids[a.ID] = a
+	}
+	if len(flagged) != 2 || ids[oldest.ID].Action != applications.ActionFollowUp || ids[agency.ID].ActionDue == nil {
+		t.Fatalf("flagged = %+v", flagged)
+	}
+	if ids[agency.ID].ActionNote != applications.FollowUpNote("recruiter-email", p.After) {
+		t.Fatalf("agency note = %q", ids[agency.ID].ActionNote)
+	}
+	if again, err := s.FlagFollowUps(ctx, p); err != nil || len(again) != 0 {
+		t.Fatalf("second run = %d, %v", len(again), err)
+	}
+
+	// Done, then 11 days pass: nudged a second time; after that, never again.
+	none := applications.ActionNone
+	for nudge := 2; nudge <= 3; nudge++ {
+		if _, err := s.Update(ctx, agency.ID, applications.Patch{Action: &none}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE applications SET nudged_at = now() - interval '11 days' WHERE id = $1`, agency.ID); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.FlagFollowUps(ctx, p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hit := false
+		for _, a := range got {
+			hit = hit || a.ID == agency.ID
+		}
+		if want := nudge == 2; hit != want {
+			t.Fatalf("nudge %d: flagged agency = %v, want %v", nudge, hit, want)
+		}
+	}
+}

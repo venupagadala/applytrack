@@ -18,7 +18,7 @@ const testKey = "test-key"
 func newTestServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(New(applications.NewMemoryStore(), testKey, log))
+	srv := httptest.NewServer(New(applications.NewMemoryStore(), log, Config{APIKey: testKey}))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -52,8 +52,10 @@ func do(t *testing.T, srv *httptest.Server, method, path, body string, auth bool
 
 func TestHealthIsPublic(t *testing.T) {
 	srv := newTestServer(t)
-	if code, _ := do(t, srv, "GET", "/healthz", "", false); code != http.StatusOK {
-		t.Fatalf("healthz = %d, want 200", code)
+	for _, p := range []string{"/healthz", "/livez"} {
+		if code, _ := do(t, srv, "GET", p, "", false); code != http.StatusOK {
+			t.Fatalf("%s = %d, want 200", p, code)
+		}
 	}
 }
 
@@ -178,7 +180,7 @@ func TestAttentionLifecycle(t *testing.T) {
 
 func TestCORS(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	srv := httptest.NewServer(New(applications.NewMemoryStore(), testKey, log, "https://ui.example"))
+	srv := httptest.NewServer(New(applications.NewMemoryStore(), log, Config{APIKey: testKey, CORSOrigins: []string{"https://ui.example"}}))
 	t.Cleanup(srv.Close)
 
 	pre := func(origin string) *http.Response {

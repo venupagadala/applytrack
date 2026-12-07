@@ -50,7 +50,9 @@ All `/v1` routes require `Authorization: Bearer $API_KEY`.
 
 | Method | Path | Purpose |
 | ------ | ---- | ------- |
-| GET | `/healthz` | Liveness check, and whether the database is reachable |
+| GET | `/healthz` | Health check, including whether the database is reachable |
+| GET | `/livez` | Liveness only. It never touches the database, so the uptime pinger keeps the web service awake without keeping the database awake |
+| POST | `/v1/follow-ups/run` | Flag stale applications for follow-up now, instead of waiting for the background job |
 | POST | `/v1/applications` | Record an application (`company` and `role` are required) |
 | GET | `/v1/applications?status=&company=&job_url=&limit=&offset=` | List applications, newest first |
 | GET | `/v1/applications?attention=true` | Applications that need my attention, soonest due first (rejected and withdrawn are left out) |
@@ -116,6 +118,20 @@ Configuration (see `.env.example`):
 - `DATABASE_URL`: leave it empty to use the in-memory store.
 - `PORT`: defaults to 8080.
 - `CORS_ORIGINS`: a comma-separated list of browser origins allowed to call the API, such as the dashboard URL.
+- `FOLLOW_UP_AFTER_DAYS`: defaults to 10. Set it to 0 to turn off automatic follow-ups.
+
+## Automatic follow-ups
+
+A background goroutine runs a minute after startup and then every 6 hours. It flags applications that have heard nothing for `FOLLOW_UP_AFTER_DAYS`:
+- It flags only the oldest such application per company, so ten applications to one company produce one reminder, not ten.
+- It skips any company that already has an open action, and placeholder companies such as "Unknown employer".
+- It nudges each application at most twice.
+- It runs as one idempotent SQL `UPDATE`, so overlapping runs are harmless.
+- The reminder's wording depends on where the application came from: "message the recruiter" for recruiter emails, otherwise "check the portal, or reach out on LinkedIn".
+
+## Keep-awake
+
+Render's free tier sleeps after 15 idle minutes. `.github/workflows/keep-awake.yml` pings `/livez` every 5 minutes, and one always-on free service fits within Render's 750 free hours a month. `/livez` skips the database on purpose: Neon's free tier bills compute by the hour, so its database is left free to scale to zero.
 
 ## Roadmap
 
@@ -123,5 +139,6 @@ Configuration (see `.env.example`):
 - [x] MCP server, so Claude can log and update applications as a native tool
 - [x] Attention items: replies, assessments, interviews and follow-ups, with due dates
 - [x] Private dashboard (separate repo)
-- [ ] Scheduled Gmail sweep that flags new attention items automatically
+- [x] Scheduled Gmail sweep that flags new attention items automatically
+- [x] Automatic follow-up reminders
 - [ ] Portfolio contact-form endpoint (replacing client-side EmailJS)

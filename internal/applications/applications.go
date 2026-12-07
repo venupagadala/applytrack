@@ -258,7 +258,35 @@ type Store interface {
 	Update(ctx context.Context, id int64, p Patch) (Application, error)
 	Delete(ctx context.Context, id int64) error
 	Stats(ctx context.Context) (Stats, error)
+	// FlagFollowUps sets a follow_up action on stale applications (see FollowUpPolicy)
+	// and returns the ones it flagged.
+	FlagFollowUps(ctx context.Context, p FollowUpPolicy) ([]Application, error)
 }
+
+// FollowUpPolicy decides which applications get an automatic follow-up reminder.
+//
+// An application qualifies when it is applied or screening, has no pending action,
+// has been nudged fewer than MaxNudges times, has heard nothing for After (since it
+// was applied or last nudged), its company has no other open action, and its company
+// is known. Only the oldest qualifying application per company is flagged per run,
+// so ten applications to one company produce one reminder, not ten.
+type FollowUpPolicy struct {
+	After     time.Duration
+	MaxNudges int
+	DueIn     time.Duration // how long the user gets to act
+}
+
+// FollowUpNote is the action note for an automatic reminder.
+func FollowUpNote(source string, after time.Duration) string {
+	days := int(after.Hours() / 24)
+	if source == "recruiter-email" {
+		return fmt.Sprintf("No reply in %d+ days: send the recruiter a short follow-up", days)
+	}
+	return fmt.Sprintf("No response in %d+ days: check the candidate portal, or message a recruiter or hiring manager on LinkedIn", days)
+}
+
+// UnknownCompany reports whether the company is a placeholder that cannot be followed up with.
+func UnknownCompany(company string) bool { return strings.HasPrefix(company, "Unknown") }
 
 var (
 	// ErrNotFound is returned when no application has the given id.

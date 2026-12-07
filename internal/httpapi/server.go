@@ -20,19 +20,31 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
+// Config configures the API handler.
+type Config struct {
+	APIKey      string   // required on every /v1 route as "Authorization: Bearer <key>"
+	CORSOrigins []string // browser origins (e.g. the dashboard's URL) allowed to call the API
+	FollowUp    applications.FollowUpPolicy
+}
+
 type server struct {
 	store  applications.Store
 	apiKey string
+	policy applications.FollowUpPolicy
 	log    *slog.Logger
 }
 
-// New returns the API handler. Every /v1 route requires "Authorization: Bearer <apiKey>".
-// corsOrigins lists browser origins (e.g. the dashboard's URL) allowed to call the API.
-func New(store applications.Store, apiKey string, log *slog.Logger, corsOrigins ...string) http.Handler {
-	s := &server{store: store, apiKey: apiKey, log: log}
+// New returns the API handler.
+func New(store applications.Store, log *slog.Logger, cfg Config) http.Handler {
+	s := &server{store: store, apiKey: cfg.APIKey, policy: cfg.FollowUp, log: log}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", s.health)
+	// livez answers without touching the database, so an uptime pinger keeps the
+	// web service awake without keeping the (separately billed) database awake.
+	mux.HandleFunc("GET /livez", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
 
 	authed := func(h http.HandlerFunc) http.Handler { return s.requireKey(h) }
 	mux.Handle("POST /v1/applications", authed(s.create))
@@ -41,8 +53,9 @@ func New(store applications.Store, apiKey string, log *slog.Logger, corsOrigins 
 	mux.Handle("PATCH /v1/applications/{id}", authed(s.update))
 	mux.Handle("DELETE /v1/applications/{id}", authed(s.delete))
 	mux.Handle("GET /v1/stats", authed(s.stats))
+	mux.Handle("POST /v1/follow-ups/run", authed(s.runFollowUps))
 
-	return recoverPanics(log, logRequests(log, cors(corsOrigins, mux)))
+	return recoverPanics(log, logRequests(log, cors(cfg.CORSOrigins, mux)))
 }
 
 func (s *server) health(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +184,20 @@ func (s *server) stats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+// runFollowUps flags stale applications now instead of waiting for the background run.
+func (s *server) runFollowUps(w http.ResponseWriter, r *http.Request) {
+	if s.policy.After <= 0 {
+		writeError(w, http.StatusConflict, "automatic follow-ups are disabled", "")
+		return
+	}
+	flagged, err := s.store.FlagFollowUps(r.Context(), s.policy)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"flagged": flagged})
 }
 
 // fail maps domain errors to HTTP responses and logs anything unexpected.

@@ -262,6 +262,58 @@ func (s *Store) Stats(ctx context.Context) (applications.Stats, error) {
 	return st, rows.Err()
 }
 
+// FlagFollowUps implements applications.Store; see applications.FollowUpPolicy.
+func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy) ([]applications.Application, error) {
+	rows, err := s.pool.Query(ctx, `
+		WITH busy AS (
+			SELECT DISTINCT company FROM applications
+			WHERE action <> '' AND status NOT IN ('rejected','withdrawn')
+		), picked AS (
+			SELECT DISTINCT ON (company) id FROM applications
+			WHERE status IN ('applied','screening')
+			  AND action = ''
+			  AND nudge_count < $1
+			  AND COALESCE(nudged_at, applied_at) < now() - $2::interval
+			  AND company NOT LIKE 'Unknown%'
+			  AND company NOT IN (SELECT company FROM busy)
+			ORDER BY company, applied_at, id
+		)
+		UPDATE applications a SET
+			action      = 'follow_up',
+			action_note = CASE WHEN a.source = 'recruiter-email' THEN $3 ELSE $4 END,
+			action_due  = now() + $5::interval,
+			nudge_count = a.nudge_count + 1,
+			nudged_at   = now(),
+			updated_at  = now()
+		FROM picked
+		WHERE a.id = picked.id
+		RETURNING `+qualified("a", columns),
+		p.MaxNudges, p.After, applications.FollowUpNote("recruiter-email", p.After),
+		applications.FollowUpNote("", p.After), p.DueIn)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []applications.Application{}
+	for rows.Next() {
+		a, err := scanApplication(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// qualified prefixes each column in a comma-separated list with a table alias.
+func qualified(alias, cols string) string {
+	parts := strings.Split(cols, ",")
+	for i, c := range parts {
+		parts[i] = alias + "." + strings.TrimSpace(c)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // escapeLike makes user input match literally inside an ILIKE pattern.
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
