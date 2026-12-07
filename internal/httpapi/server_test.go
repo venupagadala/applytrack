@@ -178,6 +178,72 @@ func TestAttentionLifecycle(t *testing.T) {
 	}
 }
 
+func TestContactLifecycle(t *testing.T) {
+	srv := newTestServer(t)
+	code, created := do(t, srv, "POST", "/v1/applications",
+		`{"company":"Acme","role":"SWE","contact_name":"Kanchan Sharma","contact_email":"kanchan@example.com"}`, true)
+	if code != http.StatusCreated || created["contact_name"] != "Kanchan Sharma" || created["contact_email"] != "kanchan@example.com" {
+		t.Fatalf("create = %d %v", code, created)
+	}
+	path := "/v1/applications/" + strconv.Itoa(int(created["id"].(float64)))
+
+	_, got := do(t, srv, "GET", path, "", true)
+	if got["contact_email"] != "kanchan@example.com" {
+		t.Fatalf("get = %v", got)
+	}
+	_, list := do(t, srv, "GET", "/v1/applications", "", true)
+	if list["items"].([]any)[0].(map[string]any)["contact_name"] != "Kanchan Sharma" {
+		t.Fatalf("list = %v", list)
+	}
+
+	code, patched := do(t, srv, "PATCH", path, `{"contact_email":"new@example.com"}`, true)
+	if code != http.StatusOK || patched["contact_email"] != "new@example.com" || patched["contact_name"] != "Kanchan Sharma" || patched["role"] != "SWE" {
+		t.Fatalf("patch one field = %d %v", code, patched)
+	}
+	code, cleared := do(t, srv, "PATCH", path, `{"contact_name":"","contact_email":""}`, true)
+	if code != http.StatusOK || cleared["contact_name"] != nil || cleared["contact_email"] != nil {
+		t.Fatalf("clear = %d %v", code, cleared)
+	}
+
+	_, plain := do(t, srv, "POST", "/v1/applications", `{"company":"Beta","role":"SWE"}`, true)
+	if _, ok := plain["contact_email"]; ok {
+		t.Fatalf("empty contact must be omitted: %v", plain)
+	}
+}
+
+func TestContactValidation(t *testing.T) {
+	srv := newTestServer(t)
+	_, a := do(t, srv, "POST", "/v1/applications", `{"company":"Acme","role":"SWE"}`, true)
+	path := "/v1/applications/" + strconv.Itoa(int(a["id"].(float64)))
+	long := strings.Repeat("a", 250) + "@b.com"
+	bad := map[string]string{
+		"display name":  `{"contact_email":"Name <a@b.com>"}`,
+		"no at sign":    `{"contact_email":"example.com"}`,
+		"two addresses": `{"contact_email":"a@b.com, c@d.com"}`,
+		"too long":      `{"contact_email":"` + long + `"}`,
+	}
+	for name, body := range bad {
+		for _, call := range []struct{ method, path, body string }{
+			{"PATCH", path, body},
+			{"POST", "/v1/applications", `{"company":"X","role":"Y",` + body[1:]},
+		} {
+			t.Run(call.method+" "+name, func(t *testing.T) {
+				code, res := do(t, srv, call.method, call.path, call.body, true)
+				if code != http.StatusBadRequest || res["field"] != "contact_email" {
+					t.Fatalf("= %d %v, want 400 on contact_email", code, res)
+				}
+			})
+		}
+	}
+	tooLongName := `{"contact_name":"` + strings.Repeat("n", 201) + `"}`
+	if code, res := do(t, srv, "PATCH", path, tooLongName, true); code != http.StatusBadRequest || res["field"] != "contact_name" {
+		t.Fatalf("long name = %d %v", code, res)
+	}
+	if code, _ := do(t, srv, "PATCH", path, `{"contact_name":"`+strings.Repeat("n", 200)+`"}`, true); code != http.StatusOK {
+		t.Fatalf("200-char name = %d, want 200", code)
+	}
+}
+
 func TestCORS(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	srv := httptest.NewServer(New(applications.NewMemoryStore(), log, Config{APIKey: testKey, CORSOrigins: []string{"https://ui.example"}}))

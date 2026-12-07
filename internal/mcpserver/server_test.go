@@ -83,6 +83,20 @@ func TestToolsEndToEnd(t *testing.T) {
 		flagged.ActionDue.In(time.Local).Format("2006-01-02 15:04") != "2030-01-15 23:59" {
 		t.Fatalf("flag = %+v %+v", flagged, res.Content)
 	}
+	withContact, res := call[applications.Application](t, cs, "update_application",
+		map[string]any{"id": first.Application.ID, "contact_name": "Kanchan", "contact_email": "k@example.com"})
+	if res.IsError || withContact.ContactName != "Kanchan" || withContact.ContactEmail != "k@example.com" {
+		t.Fatalf("set contact = %+v %+v", withContact, res.Content)
+	}
+	if _, res := call[applications.Application](t, cs, "update_application",
+		map[string]any{"id": first.Application.ID, "contact_email": "Kanchan <k@example.com>"}); !res.IsError {
+		t.Fatal("display-name email must be rejected")
+	}
+	logged, res := call[LogOutput](t, cs, "log_application",
+		map[string]any{"company": "Beta", "role": "SWE", "contact_name": "Raj", "contact_email": "raj@example.com"})
+	if res.IsError || logged.Application.ContactEmail != "raj@example.com" {
+		t.Fatalf("log with contact = %+v %+v", logged, res.Content)
+	}
 	att, res := call[ListOutput](t, cs, "list_applications", map[string]any{"attention": true})
 	if res.IsError || len(att.Items) != 1 {
 		t.Fatalf("attention = %+v %+v", att, res.Content)
@@ -94,7 +108,7 @@ func TestToolsEndToEnd(t *testing.T) {
 	}
 
 	stats, res := call[applications.Stats](t, cs, "get_stats", map[string]any{})
-	if res.IsError || stats.Total != 1 {
+	if res.IsError || stats.Total != 2 {
 		t.Fatalf("stats = %+v %+v", stats, res.Content)
 	}
 }

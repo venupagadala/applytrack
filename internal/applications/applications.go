@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/mail"
 	"net/url"
 	"strings"
 	"time"
@@ -86,6 +87,9 @@ type Application struct {
 	ActionNote string     `json:"action_note,omitempty"`
 	ActionDue  *time.Time `json:"action_due,omitempty"`
 	ThreadURL  string     `json:"thread_url,omitempty"`
+
+	ContactName  string `json:"contact_name,omitempty"`
+	ContactEmail string `json:"contact_email,omitempty"`
 }
 
 // NeedsAttention reports whether the application has a pending action and is still open.
@@ -108,6 +112,9 @@ type NewApplication struct {
 	ActionNote string     `json:"action_note"`
 	ActionDue  *time.Time `json:"action_due"`
 	ThreadURL  string     `json:"thread_url"`
+
+	ContactName  string `json:"contact_name"`
+	ContactEmail string `json:"contact_email"`
 }
 
 // Normalize trims whitespace and fills defaults.
@@ -120,6 +127,8 @@ func (n *NewApplication) Normalize() {
 	n.Notes = strings.TrimSpace(n.Notes)
 	n.ActionNote = strings.TrimSpace(n.ActionNote)
 	n.ThreadURL = strings.TrimSpace(n.ThreadURL)
+	n.ContactName = strings.TrimSpace(n.ContactName)
+	n.ContactEmail = strings.TrimSpace(n.ContactEmail)
 	if n.Status == "" {
 		n.Status = StatusApplied
 	}
@@ -153,7 +162,22 @@ func (n NewApplication) Validate() error {
 	if !n.Status.Valid() {
 		return invalidStatus()
 	}
+	if err := validateContact(&n.ContactName, &n.ContactEmail); err != nil {
+		return err
+	}
 	return validateAction(&n.Action, &n.ActionNote, &n.ThreadURL)
+}
+
+func validateContact(name, email *string) error {
+	if name != nil {
+		if err := maxLen("contact_name", *name, 200); err != nil {
+			return err
+		}
+	}
+	if email != nil && *email != "" {
+		return validEmail("contact_email", *email)
+	}
+	return nil
 }
 
 func validateAction(action *Action, note, threadURL *string) error {
@@ -184,12 +208,16 @@ type Patch struct {
 	ActionNote *string    `json:"action_note,omitempty"`
 	ActionDue  *time.Time `json:"action_due,omitempty"`
 	ThreadURL  *string    `json:"thread_url,omitempty"`
+
+	ContactName  *string `json:"contact_name,omitempty"`
+	ContactEmail *string `json:"contact_email,omitempty"`
 }
 
 // Empty reports whether the patch changes nothing.
 func (p Patch) Empty() bool {
 	return p.Role == nil && p.Source == nil && p.Location == nil && p.Status == nil && p.Notes == nil &&
-		p.Action == nil && p.ActionNote == nil && p.ActionDue == nil && p.ThreadURL == nil
+		p.Action == nil && p.ActionNote == nil && p.ActionDue == nil && p.ThreadURL == nil &&
+		p.ContactName == nil && p.ContactEmail == nil
 }
 
 // ClearsAction reports whether the patch removes the pending action.
@@ -219,6 +247,9 @@ func (p Patch) Validate() error {
 	}
 	if p.Status != nil && !p.Status.Valid() {
 		return invalidStatus()
+	}
+	if err := validateContact(p.ContactName, p.ContactEmail); err != nil {
+		return err
 	}
 	return validateAction(p.Action, p.ActionNote, p.ThreadURL)
 }
@@ -324,6 +355,18 @@ func validURL(field, v string) error {
 	u, err := url.Parse(v)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return &ValidationError{field, "must be an absolute http(s) URL"}
+	}
+	return nil
+}
+
+// validEmail accepts one plain address (name@example.com), not "Name <a@b.com>" or a list.
+func validEmail(field, v string) error {
+	if len(v) > 254 {
+		return &ValidationError{field, "must be at most 254 characters"}
+	}
+	addr, err := mail.ParseAddress(v)
+	if err != nil || addr.Name != "" || addr.Address != v {
+		return &ValidationError{field, "must be a plain email address such as name@example.com"}
 	}
 	return nil
 }
