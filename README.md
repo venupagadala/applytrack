@@ -14,7 +14,7 @@ The API also tracks **what needs my attention**: an email waiting for my reply, 
 
 - **Go standard library only for HTTP.** Routing uses Go 1.22+ `net/http` patterns, with no web framework.
 - **PostgreSQL** through `pgx`. Versioned SQL migrations are embedded in the binary. On startup, the service applies any that haven't run, each in its own transaction, and records them in `schema_migrations`. An advisory lock stops two instances from migrating at the same time.
-- **Safe for agents to retry.** A unique index on `job_url` means the same posting can't be saved twice. A repeated save gets `409 Conflict`.
+- **Safe for agents to retry.** A unique index on `job_url` means the same posting can't be saved twice. A repeated save gets `409 Conflict`. Links are stored in one canonical form (https, no `www.`, fragment, trailing slash or tracking parameters such as `utm_*`, `trk` and `refId`; LinkedIn and Indeed links reduced to their job ID), so the same posting shared through a different link is still caught, and the `job_url` filter matches it the same way.
 - **API-key auth** using a constant-time comparison. `/healthz` is the only route that doesn't need a key.
 - **Production basics:** structured JSON logs (`log/slog`), panic recovery, request size limits, strict JSON decoding, server timeouts, and graceful shutdown on `SIGTERM`.
 - **Tests at two levels.** HTTP tests run against an in-memory store. Integration tests run against real Postgres, in CI too.
