@@ -121,7 +121,7 @@ type NewApplication struct {
 func (n *NewApplication) Normalize() {
 	n.Company = strings.TrimSpace(n.Company)
 	n.Role = strings.TrimSpace(n.Role)
-	n.JobURL = strings.TrimSpace(n.JobURL)
+	n.JobURL = CanonicalJobURL(strings.TrimSpace(n.JobURL))
 	n.Source = strings.TrimSpace(n.Source)
 	n.Location = strings.TrimSpace(n.Location)
 	n.Notes = strings.TrimSpace(n.Notes)

@@ -62,18 +62,69 @@ func (s *Store) Migrate(ctx context.Context) error {
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
 	for _, e := range entries {
-		if err := s.applyMigration(ctx, e.Name()); err != nil {
+		sql, err := migrationsFS.ReadFile("migrations/" + e.Name())
+		if err != nil {
+			return err
+		}
+		apply := func(ctx context.Context, tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, string(sql))
+			return err
+		}
+		if err := s.applyMigration(ctx, e.Name(), apply); err != nil {
 			return fmt.Errorf("migration %s: %w", e.Name(), err)
+		}
+	}
+	// Go migrations run after every SQL file, because they need the full schema.
+	if err := s.applyMigration(ctx, canonicalJobURLsMigration, canonicalizeJobURLs); err != nil {
+		return fmt.Errorf("migration %s: %w", canonicalJobURLsMigration, err)
+	}
+	return nil
+}
+
+const canonicalJobURLsMigration = "go_001_canonical_job_urls"
+
+// canonicalizeJobURLs rewrites saved job_url values to applications.CanonicalJobURL.
+// When two rows turn out to be the same posting, the oldest takes the canonical link
+// and the later ones keep their original link, so no row is lost and the unique
+// index holds; the user can then delete the duplicates.
+func canonicalizeJobURLs(ctx context.Context, tx pgx.Tx) error {
+	rows, err := tx.Query(ctx, `SELECT id, job_url FROM applications WHERE job_url <> '' ORDER BY id`)
+	if err != nil {
+		return err
+	}
+	type saved struct {
+		id  int64
+		url string
+	}
+	var all []saved
+	for rows.Next() {
+		var r saved
+		if err := rows.Scan(&r.id, &r.url); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, r)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, r := range all {
+		canonical := applications.CanonicalJobURL(r.url)
+		if canonical == r.url {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE applications SET job_url = $2
+			WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM applications WHERE job_url = $2)`,
+			r.id, canonical); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func (s *Store) applyMigration(ctx context.Context, name string) error {
-	sql, err := migrationsFS.ReadFile("migrations/" + name)
-	if err != nil {
-		return err
-	}
+func (s *Store) applyMigration(ctx context.Context, name string, apply func(context.Context, pgx.Tx) error) error {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -90,7 +141,7 @@ func (s *Store) applyMigration(ctx context.Context, name string) error {
 	if tag.RowsAffected() == 0 {
 		return nil // already applied
 	}
-	if _, err := tx.Exec(ctx, string(sql)); err != nil {
+	if err := apply(ctx, tx); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

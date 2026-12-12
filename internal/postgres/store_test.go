@@ -193,3 +193,48 @@ func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
 		}
 	}
 }
+
+// Runs only when TEST_DATABASE_URL points at a disposable database.
+func TestMigrateCanonicalizesSavedJobURLs(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY`); err != nil {
+		t.Fatal(err)
+	}
+	// Rows saved before canonical links existed: two of them are the same LinkedIn posting.
+	if _, err := s.pool.Exec(ctx, `INSERT INTO applications (company, role, job_url) VALUES
+		('Acme', 'SWE', 'https://www.linkedin.com/jobs/view/111/?trk=a'),
+		('Acme', 'SWE', 'https://linkedin.com/jobs/view/go-at-acme-111?refId=b'),
+		('Beta', 'SWE', 'http://beta.example/jobs/2/?utm_source=x')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, canonicalJobURLsMigration); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	want := map[int64]string{
+		1: "https://linkedin.com/jobs/view/111",
+		2: "https://linkedin.com/jobs/view/go-at-acme-111?refId=b", // duplicate keeps its original link
+		3: "https://beta.example/jobs/2",
+	}
+	for id, url := range want {
+		a, err := s.Get(ctx, id)
+		if err != nil || a.JobURL != url {
+			t.Errorf("row %d job_url = %q, %v; want %q", id, a.JobURL, err, url)
+		}
+	}
+}
