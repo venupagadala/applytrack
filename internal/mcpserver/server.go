@@ -92,6 +92,16 @@ type ListOutput struct {
 	Items []applications.Application `json:"items"`
 }
 
+// HistoryInput is the input of get_history.
+type HistoryInput struct {
+	ID int64 `json:"id" jsonschema:"application id from log_application or list_applications"`
+}
+
+// HistoryOutput is the result of get_history.
+type HistoryOutput struct {
+	Items []applications.StatusChange `json:"items"`
+}
+
 // StatsInput is the (empty) input of get_stats.
 type StatsInput struct{}
 
@@ -179,6 +189,17 @@ func New(c *client.Client, version string) *mcp.Server {
 			items = []applications.Application{}
 		}
 		return nil, ListOutput{Items: items}, err
+	})
+
+	mcp.AddTool(s, &mcp.Tool{
+		Name:        "get_history",
+		Description: "Show when an application moved through each status (applied, screening, interviewing, ...), oldest first. from is empty for the status it was logged with.",
+	}, func(ctx context.Context, _ *mcp.CallToolRequest, in HistoryInput) (*mcp.CallToolResult, HistoryOutput, error) {
+		items, err := c.History(ctx, in.ID)
+		if items == nil {
+			items = []applications.StatusChange{}
+		}
+		return nil, HistoryOutput{Items: items}, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{

@@ -56,7 +56,7 @@ func TestToolsEndToEnd(t *testing.T) {
 	cs := connect(t)
 
 	tools, err := cs.ListTools(context.Background(), nil)
-	if err != nil || len(tools.Tools) != 4 {
+	if err != nil || len(tools.Tools) != 5 {
 		t.Fatalf("list tools = %v, %v", tools, err)
 	}
 
@@ -107,6 +107,12 @@ func TestToolsEndToEnd(t *testing.T) {
 		t.Fatalf("list = %+v %+v", list, res.Content)
 	}
 
+	hist, res := call[HistoryOutput](t, cs, "get_history", map[string]any{"id": first.Application.ID})
+	if res.IsError || len(hist.Items) != 2 || hist.Items[0].To != applications.StatusApplied ||
+		hist.Items[1].From != applications.StatusApplied || hist.Items[1].To != applications.StatusInterviewing {
+		t.Fatalf("history = %+v %+v", hist, res.Content)
+	}
+
 	stats, res := call[applications.Stats](t, cs, "get_stats", map[string]any{})
 	if res.IsError || stats.Total != 2 {
 		t.Fatalf("stats = %+v %+v", stats, res.Content)
@@ -119,11 +125,12 @@ func TestToolErrorsAreReportedToTheAgent(t *testing.T) {
 		tool string
 		args map[string]any
 	}{
-		"bad status":     {"log_application", map[string]any{"company": "A", "role": "B", "status": "ghosted"}},
-		"missing id":     {"update_application", map[string]any{"id": 999, "status": "offer"}},
-		"empty update":   {"update_application", map[string]any{"id": 1}},
-		"missing fields": {"log_application", map[string]any{"company": "A"}},
-		"bad due date":   {"update_application", map[string]any{"id": 1, "action": "reply", "action_due": "next week"}},
+		"bad status":            {"log_application", map[string]any{"company": "A", "role": "B", "status": "ghosted"}},
+		"missing id":            {"update_application", map[string]any{"id": 999, "status": "offer"}},
+		"empty update":          {"update_application", map[string]any{"id": 1}},
+		"missing fields":        {"log_application", map[string]any{"company": "A"}},
+		"bad due date":          {"update_application", map[string]any{"id": 1, "action": "reply", "action_due": "next week"}},
+		"history of missing id": {"get_history", map[string]any{"id": 999}},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

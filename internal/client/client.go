@@ -93,6 +93,15 @@ func (c *Client) Update(ctx context.Context, id int64, p applications.Patch) (ap
 	return a, err
 }
 
+// History returns an application's status changes, oldest first.
+func (c *Client) History(ctx context.Context, id int64) ([]applications.StatusChange, error) {
+	var out struct {
+		Items []applications.StatusChange `json:"items"`
+	}
+	err := c.do(ctx, http.MethodGet, "/v1/applications/"+strconv.FormatInt(id, 10)+"/history", nil, &out)
+	return out.Items, err
+}
+
 // Stats returns pipeline totals.
 func (c *Client) Stats(ctx context.Context) (applications.Stats, error) {
 	var s applications.Stats

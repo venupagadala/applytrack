@@ -28,7 +28,7 @@ func TestStoreAgainstPostgres(t *testing.T) {
 	if err := s.Migrate(ctx); err != nil { // idempotent
 		t.Fatalf("second migrate: %v", err)
 	}
-	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 
@@ -132,7 +132,7 @@ func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	daysAgo := func(d int) *time.Time { t := time.Now().AddDate(0, 0, -d); return &t }
@@ -209,7 +209,7 @@ func TestMigrateCanonicalizesSavedJobURLs(t *testing.T) {
 	if err := s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatal(err)
 	}
 	// Rows saved before canonical links existed: two of them are the same LinkedIn posting.
@@ -235,6 +235,112 @@ func TestMigrateCanonicalizesSavedJobURLs(t *testing.T) {
 		a, err := s.Get(ctx, id)
 		if err != nil || a.JobURL != url {
 			t.Errorf("row %d job_url = %q, %v; want %q", id, a.JobURL, err, url)
+		}
+	}
+}
+
+// Runs only when TEST_DATABASE_URL points at a disposable database.
+func TestStatusHistoryAgainstPostgres(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+
+	a, err := s.Create(ctx, applications.NewApplication{Company: "Acme", Role: "SWE", Status: applications.StatusApplied})
+	if err != nil {
+		t.Fatal(err)
+	}
+	screening, offer := applications.StatusScreening, applications.StatusOffer
+	notes := "no status change"
+	for _, p := range []applications.Patch{{Status: &screening}, {Notes: &notes}, {Status: &offer}} {
+		if _, err := s.Update(ctx, a.ID, p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := s.History(ctx, a.ID)
+	want := []applications.StatusChange{
+		{To: applications.StatusApplied}, {From: applications.StatusApplied, To: screening}, {From: screening, To: offer},
+	}
+	if err != nil || len(got) != len(want) {
+		t.Fatalf("history = %+v, %v", got, err)
+	}
+	for i := range want {
+		if got[i].From != want[i].From || got[i].To != want[i].To || got[i].At.IsZero() {
+			t.Errorf("step %d = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+	if !got[0].At.Equal(a.AppliedAt) {
+		t.Errorf("first step at %v, want applied_at %v", got[0].At, a.AppliedAt)
+	}
+	if _, err := s.History(ctx, 999); !errors.Is(err, applications.ErrNotFound) {
+		t.Fatalf("history of missing id err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Update(ctx, 999, applications.Patch{Status: &offer}); !errors.Is(err, applications.ErrNotFound) {
+		t.Fatalf("update of missing id err = %v, want ErrNotFound", err)
+	}
+
+	if err := s.Delete(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	var left int
+	if err := s.pool.QueryRow(ctx, `SELECT count(*) FROM status_changes`).Scan(&left); err != nil || left != 0 {
+		t.Fatalf("status_changes left after delete = %d, %v", left, err)
+	}
+}
+
+// Runs only when TEST_DATABASE_URL points at a disposable database.
+func TestStatusHistoryBackfill(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Rows saved before history existed, then the history migration run again.
+	if _, err := s.pool.Exec(ctx, `DROP TABLE status_changes; TRUNCATE applications RESTART IDENTITY;
+		INSERT INTO applications (company, role, status, applied_at, updated_at) VALUES
+			('Acme', 'SWE', 'applied',  '2026-11-01Z', '2026-11-05Z'),
+			('Beta', 'SWE', 'rejected', '2026-11-02Z', '2026-11-20Z');
+		DELETE FROM schema_migrations WHERE version = '005_status_history.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	day := func(d string) time.Time { v, _ := time.Parse("2006-01-02", d); return v }
+	want := map[int64][]applications.StatusChange{
+		1: {{To: "applied", At: day("2026-11-01")}},
+		2: {{To: "applied", At: day("2026-11-02")}, {From: "applied", To: "rejected", At: day("2026-11-20")}},
+	}
+	for id, steps := range want {
+		got, err := s.History(ctx, id)
+		if err != nil || len(got) != len(steps) {
+			t.Fatalf("row %d history = %+v, %v; want %+v", id, got, err, steps)
+		}
+		for i := range steps {
+			if got[i].From != steps[i].From || got[i].To != steps[i].To || !got[i].At.Equal(steps[i].At) {
+				t.Errorf("row %d step %d = %+v, want %+v", id, i, got[i], steps[i])
+			}
 		}
 	}
 }
