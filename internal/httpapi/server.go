@@ -52,6 +52,7 @@ func New(store applications.Store, log *slog.Logger, cfg Config) http.Handler {
 	mux.Handle("GET /v1/applications/{id}", authed(s.get))
 	mux.Handle("PATCH /v1/applications/{id}", authed(s.update))
 	mux.Handle("DELETE /v1/applications/{id}", authed(s.delete))
+	mux.Handle("GET /v1/applications/{id}/history", authed(s.history))
 	mux.Handle("GET /v1/stats", authed(s.stats))
 	mux.Handle("POST /v1/follow-ups/run", authed(s.runFollowUps))
 
@@ -175,6 +176,19 @@ func (s *server) delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) history(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.store.History(r.Context(), id)
+	if err != nil {
+		s.fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
 }
 
 func (s *server) stats(w http.ResponseWriter, r *http.Request) {
