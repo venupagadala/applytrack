@@ -95,7 +95,7 @@ func (s *server) list(w http.ResponseWriter, r *http.Request) {
 	f := applications.ListFilter{
 		Status:    applications.Status(q.Get("status")),
 		Company:   strings.TrimSpace(q.Get("company")),
-		JobURL:    strings.TrimSpace(q.Get("job_url")),
+		JobURL:    applications.CanonicalJobURL(strings.TrimSpace(q.Get("job_url"))),
 		Attention: q.Get("attention") == "true",
 		Limit:     50,
 	}

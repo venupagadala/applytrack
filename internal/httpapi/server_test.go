@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -120,6 +121,26 @@ func TestDuplicateJobURLConflicts(t *testing.T) {
 	}
 	if code, _ := do(t, srv, "POST", "/v1/applications", body, true); code != http.StatusConflict {
 		t.Fatalf("duplicate create = %d, want 409", code)
+	}
+}
+
+func TestSamePostingWithTrackingParamsIsDetected(t *testing.T) {
+	srv := newTestServer(t)
+	code, created := do(t, srv, "POST", "/v1/applications",
+		`{"company":"Acme","role":"SWE","job_url":"https://www.linkedin.com/jobs/view/4012345678/?refId=a&trk=b"}`, true)
+	if code != http.StatusCreated || created["job_url"] != "https://linkedin.com/jobs/view/4012345678" {
+		t.Fatalf("create = %d %v, want 201 with the canonical job_url", code, created)
+	}
+
+	code, list := do(t, srv, "GET", "/v1/applications?job_url="+
+		url.QueryEscape("https://in.linkedin.com/jobs/view/go-engineer-at-acme-4012345678?trackingId=c"), "", true)
+	if code != http.StatusOK || len(list["items"].([]any)) != 1 {
+		t.Fatalf("lookup by a differently shared link = %d %v, want 1 item", code, list)
+	}
+
+	if code, _ := do(t, srv, "POST", "/v1/applications",
+		`{"company":"Acme","role":"SWE","job_url":"https://linkedin.com/jobs/view/4012345678#top"}`, true); code != http.StatusConflict {
+		t.Fatalf("second create of the same posting = %d, want 409", code)
 	}
 }
 
