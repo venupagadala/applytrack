@@ -164,10 +164,16 @@ func scanApplication(row pgx.Row) (applications.Application, error) {
 
 func (s *Store) Create(ctx context.Context, in applications.NewApplication) (applications.Application, error) {
 	row := s.pool.QueryRow(ctx, `
-		INSERT INTO applications (company, role, job_url, source, location, status, notes, applied_at,
-			action, action_note, action_due, thread_url, contact_name, contact_email)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12, $13, $14)
-		RETURNING `+columns,
+		WITH created AS (
+			INSERT INTO applications (company, role, job_url, source, location, status, notes, applied_at,
+				action, action_note, action_due, thread_url, contact_name, contact_email)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12, $13, $14)
+			RETURNING `+columns+`
+		), first_status AS (
+			INSERT INTO status_changes (application_id, to_status, changed_at)
+			SELECT id, status, applied_at FROM created
+		)
+		SELECT `+columns+` FROM created`,
 		in.Company, in.Role, in.JobURL, in.Source, in.Location, string(in.Status), in.Notes, in.AppliedAt,
 		string(in.Action), in.ActionNote, in.ActionDue, in.ThreadURL, in.ContactName, in.ContactEmail)
 	a, err := scanApplication(row)
@@ -231,7 +237,20 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 		v := strings.TrimSpace(*p.Role)
 		role = &v
 	}
-	a, err := scanApplication(s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return applications.Application{}, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	var before string
+	err = tx.QueryRow(ctx, `SELECT status FROM applications WHERE id = $1 FOR UPDATE`, id).Scan(&before)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return applications.Application{}, applications.ErrNotFound
+	}
+	if err != nil {
+		return applications.Application{}, err
+	}
+	a, err := scanApplication(tx.QueryRow(ctx, `
 		UPDATE applications SET
 			role       = COALESCE($2, role),
 			source     = COALESCE($3, source),
@@ -249,10 +268,48 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 		RETURNING `+columns,
 		id, role, p.Source, p.Location, status, p.Notes, action, p.ActionNote, p.ActionDue, p.ThreadURL,
 		p.ContactName, p.ContactEmail))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return applications.Application{}, applications.ErrNotFound
+	if err != nil {
+		return applications.Application{}, err
 	}
-	return a, err
+	if string(a.Status) != before {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO status_changes (application_id, from_status, to_status, changed_at)
+			VALUES ($1, $2, $3, $4)`, id, before, string(a.Status), a.UpdatedAt); err != nil {
+			return applications.Application{}, err
+		}
+	}
+	return a, tx.Commit(ctx)
+}
+
+func (s *Store) History(ctx context.Context, id int64) ([]applications.StatusChange, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT from_status, to_status, changed_at FROM status_changes
+		WHERE application_id = $1 ORDER BY changed_at, id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []applications.StatusChange{}
+	for rows.Next() {
+		var from, to string
+		var c applications.StatusChange
+		if err := rows.Scan(&from, &to, &c.At); err != nil {
+			return nil, err
+		}
+		c.From, c.To, c.At = applications.Status(from), applications.Status(to), c.At.UTC()
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		return out, nil
+	}
+	// Every application has at least its first status, so no rows means no application.
+	if _, err := s.Get(ctx, id); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) Delete(ctx context.Context, id int64) error {

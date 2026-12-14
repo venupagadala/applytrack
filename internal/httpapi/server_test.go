@@ -144,6 +144,35 @@ func TestSamePostingWithTrackingParamsIsDetected(t *testing.T) {
 	}
 }
 
+func TestHistoryRecordsEachStatusChange(t *testing.T) {
+	srv := newTestServer(t)
+	_, created := do(t, srv, "POST", "/v1/applications", `{"company":"Acme","role":"SWE"}`, true)
+	path := "/v1/applications/" + strconv.Itoa(int(created["id"].(float64)))
+
+	do(t, srv, "PATCH", path, `{"status":"screening"}`, true)
+	do(t, srv, "PATCH", path, `{"notes":"no status change"}`, true)
+	do(t, srv, "PATCH", path, `{"status":"screening"}`, true)
+	do(t, srv, "PATCH", path, `{"status":"rejected"}`, true)
+
+	code, body := do(t, srv, "GET", path+"/history", "", true)
+	if code != http.StatusOK {
+		t.Fatalf("history = %d %v", code, body)
+	}
+	var steps []string
+	for _, item := range body["items"].([]any) {
+		c := item.(map[string]any)
+		from, _ := c["from"].(string)
+		steps = append(steps, from+">"+c["to"].(string))
+	}
+	if got, want := strings.Join(steps, " "), ">applied applied>screening screening>rejected"; got != want {
+		t.Fatalf("history steps = %q, want %q", got, want)
+	}
+
+	if code, _ := do(t, srv, "GET", "/v1/applications/999/history", "", true); code != http.StatusNotFound {
+		t.Fatalf("history of a missing application = %d, want 404", code)
+	}
+}
+
 func TestValidation(t *testing.T) {
 	srv := newTestServer(t)
 	cases := map[string]string{

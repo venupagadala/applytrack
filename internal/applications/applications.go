@@ -97,6 +97,14 @@ func (a Application) NeedsAttention() bool {
 	return a.Action != ActionNone && a.Status != StatusRejected && a.Status != StatusWithdrawn
 }
 
+// StatusChange is one step in an application's status history. From is empty for
+// the status the application was created with.
+type StatusChange struct {
+	From Status    `json:"from,omitempty"`
+	To   Status    `json:"to"`
+	At   time.Time `json:"at"`
+}
+
 // NewApplication is the input for creating an application.
 type NewApplication struct {
 	Company   string     `json:"company"`
@@ -288,6 +296,8 @@ type Store interface {
 	List(ctx context.Context, f ListFilter) ([]Application, error)
 	Update(ctx context.Context, id int64, p Patch) (Application, error)
 	Delete(ctx context.Context, id int64) error
+	// History returns the application's status changes, oldest first.
+	History(ctx context.Context, id int64) ([]StatusChange, error)
 	Stats(ctx context.Context) (Stats, error)
 	// FlagFollowUps sets a follow_up action on stale applications (see FollowUpPolicy)
 	// and returns the ones it flagged.

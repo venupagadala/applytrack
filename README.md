@@ -59,6 +59,7 @@ All `/v1` routes require `Authorization: Bearer $API_KEY`.
 | GET | `/v1/applications/{id}` | Fetch one application |
 | PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source`, `location`, `action`, `action_note`, `action_due`, `thread_url`, `contact_name` or `contact_email`. Setting `"action": ""` marks the item done |
 | DELETE | `/v1/applications/{id}` | Remove an application |
+| GET | `/v1/applications/{id}/history` | When the application moved through each status, oldest first: `{"items":[{"to":"applied","at":"..."},{"from":"applied","to":"screening","at":"..."}]}`. Applications saved before history existed show `applied` at `applied_at` and, if they have moved on, their current status at their last update |
 | GET | `/v1/stats` | Totals by status, the last 8 weeks of applications, and counts of items needing attention or overdue |
 
 ```bash
@@ -85,6 +86,7 @@ Errors are always JSON: `{"error": "...", "field": "..."}`, with status 400, 401
 | `log_application` | Record a job right after applying. A retry is safe: an already-logged `job_url` returns the existing record with `already_logged: true` |
 | `update_application` | Change the status or notes when a recruiter replies or an interview is booked |
 | `list_applications` | Look up applications. Filtering by `job_url` answers "have I already applied to this job?" |
+| `get_history` | When an application moved through each status |
 | `get_stats` | Summarize the search: totals by stage and applications per week |
 
 Install it and register it with Claude Code:

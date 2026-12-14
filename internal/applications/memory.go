@@ -11,11 +11,12 @@ import (
 // MemoryStore is an in-process Store for tests and quick local runs.
 // Data is lost when the process exits.
 type MemoryStore struct {
-	mu     sync.Mutex
-	nextID int64
-	items  map[int64]Application
-	nudges map[int64]nudge
-	now    func() time.Time
+	mu      sync.Mutex
+	nextID  int64
+	items   map[int64]Application
+	nudges  map[int64]nudge
+	history map[int64][]StatusChange
+	now     func() time.Time
 }
 
 type nudge struct {
@@ -25,7 +26,7 @@ type nudge struct {
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]nudge{}, now: time.Now}
+	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]nudge{}, history: map[int64][]StatusChange{}, now: time.Now}
 }
 
 // SetClock replaces the store's clock (for tests).
@@ -55,6 +56,7 @@ func (m *MemoryStore) Create(_ context.Context, in NewApplication) (Application,
 		ContactName: in.ContactName, ContactEmail: in.ContactEmail,
 	}
 	m.items[a.ID] = a
+	m.history[a.ID] = []StatusChange{{To: a.Status, At: applied}}
 	return a, nil
 }
 
@@ -131,7 +133,8 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	if p.Location != nil {
 		a.Location = *p.Location
 	}
-	if p.Status != nil {
+	if p.Status != nil && *p.Status != a.Status {
+		m.history[id] = append(m.history[id], StatusChange{From: a.Status, To: *p.Status, At: m.now().UTC()})
 		a.Status = *p.Status
 	}
 	if p.Notes != nil {
@@ -170,7 +173,17 @@ func (m *MemoryStore) Delete(_ context.Context, id int64) error {
 		return ErrNotFound
 	}
 	delete(m.items, id)
+	delete(m.history, id)
 	return nil
+}
+
+func (m *MemoryStore) History(_ context.Context, id int64) ([]StatusChange, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.items[id]; !ok {
+		return nil, ErrNotFound
+	}
+	return append([]StatusChange{}, m.history[id]...), nil
 }
 
 func (m *MemoryStore) Stats(_ context.Context) (Stats, error) {
