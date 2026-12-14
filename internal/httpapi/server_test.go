@@ -173,6 +173,30 @@ func TestHistoryRecordsEachStatusChange(t *testing.T) {
 	}
 }
 
+func TestPatchTrimsContactFields(t *testing.T) {
+	srv := newTestServer(t)
+	_, created := do(t, srv, "POST", "/v1/applications", `{"company":"Acme","role":"SWE"}`, true)
+	path := "/v1/applications/" + strconv.Itoa(int(created["id"].(float64)))
+
+	code, patched := do(t, srv, "PATCH", path, `{"contact_name":"  Kanchan  ","contact_email":" k@example.com "}`, true)
+	if code != http.StatusOK || patched["contact_name"] != "Kanchan" || patched["contact_email"] != "k@example.com" {
+		t.Fatalf("padded contact patch = %d %v, want 200 with trimmed values", code, patched)
+	}
+}
+
+func TestContactNameLimitCountsCharacters(t *testing.T) {
+	srv := newTestServer(t)
+	name := func(n int) string { return strings.Repeat("వ", n) } // 3 bytes per character in UTF-8
+	if code, body := do(t, srv, "POST", "/v1/applications",
+		`{"company":"Acme","role":"SWE","contact_name":"`+name(200)+`"}`, true); code != http.StatusCreated {
+		t.Fatalf("200-character Telugu name = %d %v, want 201", code, body)
+	}
+	if code, body := do(t, srv, "POST", "/v1/applications",
+		`{"company":"Acme","role":"SWE","contact_name":"`+name(201)+`"}`, true); code != http.StatusBadRequest || body["field"] != "contact_name" {
+		t.Fatalf("201-character Telugu name = %d %v, want 400 on contact_name", code, body)
+	}
+}
+
 func TestValidation(t *testing.T) {
 	srv := newTestServer(t)
 	cases := map[string]string{

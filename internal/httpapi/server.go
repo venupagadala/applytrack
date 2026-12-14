@@ -154,6 +154,7 @@ func (s *server) update(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "no fields to update", "")
 		return
 	}
+	p.Normalize()
 	if err := p.Validate(); err != nil {
 		s.fail(w, err)
 		return

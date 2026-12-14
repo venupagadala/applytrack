@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Status is the pipeline stage of an application.
@@ -228,6 +229,15 @@ func (p Patch) Empty() bool {
 		p.ContactName == nil && p.ContactEmail == nil
 }
 
+// Normalize trims whitespace from the contact fields, as NewApplication.Normalize does.
+func (p *Patch) Normalize() {
+	for _, v := range []*string{p.ContactName, p.ContactEmail} {
+		if v != nil {
+			*v = strings.TrimSpace(*v)
+		}
+	}
+}
+
 // ClearsAction reports whether the patch removes the pending action.
 func (p Patch) ClearsAction() bool { return p.Action != nil && *p.Action == ActionNone }
 
@@ -352,7 +362,7 @@ func required(field, v string, max int) error {
 }
 
 func maxLen(field, v string, max int) error {
-	if len(v) > max {
+	if utf8.RuneCountInString(v) > max {
 		return &ValidationError{field, fmt.Sprintf("must be at most %d characters", max)}
 	}
 	return nil
