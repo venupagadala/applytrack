@@ -57,7 +57,7 @@ All `/v1` routes require `Authorization: Bearer $API_KEY`.
 | GET | `/v1/applications?status=&company=&job_url=&limit=&offset=` | List applications, newest first |
 | GET | `/v1/applications?attention=true` | Applications that need my attention, soonest due first (rejected and withdrawn are left out) |
 | GET | `/v1/applications/{id}` | Fetch one application |
-| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source`, `location`, `action`, `action_note`, `action_due`, `thread_url`, `contact_name` or `contact_email`. Setting `"action": ""` marks the item done |
+| PATCH | `/v1/applications/{id}` | Update `status`, `notes`, `role`, `source`, `location`, `action`, `action_note`, `action_due`, `thread_url`, `contact_name` or `contact_email`. Setting `"action": ""` marks the item done. Setting `status` to `rejected` or `withdrawn` clears the action too, unless the same request sets one |
 | DELETE | `/v1/applications/{id}` | Remove an application |
 | GET | `/v1/applications/{id}/history` | When the application moved through each status, oldest first: `{"items":[{"to":"applied","at":"..."},{"from":"applied","to":"screening","at":"..."}]}`. Applications saved before history existed show `applied` at `applied_at` and, if they have moved on, their current status at their last update |
 | GET | `/v1/stats` | Totals by status, the last 8 weeks of applications, and counts of items needing attention or overdue |
