@@ -197,6 +197,27 @@ func TestContactNameLimitCountsCharacters(t *testing.T) {
 	}
 }
 
+func TestClosingAnApplicationClearsItsAction(t *testing.T) {
+	srv := newTestServer(t)
+	for _, status := range []string{"rejected", "withdrawn"} {
+		_, created := do(t, srv, "POST", "/v1/applications",
+			`{"company":"Acme","role":"SWE","action":"reply","action_note":"answer recruiter","action_due":"2030-01-15T00:00:00Z"}`, true)
+		path := "/v1/applications/" + strconv.Itoa(int(created["id"].(float64)))
+
+		code, closed := do(t, srv, "PATCH", path, `{"status":"`+status+`"}`, true)
+		if code != http.StatusOK || closed["action"] != nil || closed["action_note"] != nil || closed["action_due"] != nil {
+			t.Fatalf("%s = %d %v, want the action, note and due date cleared", status, code, closed)
+		}
+	}
+
+	_, created := do(t, srv, "POST", "/v1/applications", `{"company":"Beta","role":"SWE"}`, true)
+	path := "/v1/applications/" + strconv.Itoa(int(created["id"].(float64)))
+	code, kept := do(t, srv, "PATCH", path, `{"status":"rejected","action":"follow_up","action_note":"ask for feedback"}`, true)
+	if code != http.StatusOK || kept["action"] != "follow_up" {
+		t.Fatalf("rejected with an explicit action = %d %v, want the action kept", code, kept)
+	}
+}
+
 func TestValidation(t *testing.T) {
 	srv := newTestServer(t)
 	cases := map[string]string{

@@ -229,12 +229,18 @@ func (p Patch) Empty() bool {
 		p.ContactName == nil && p.ContactEmail == nil
 }
 
-// Normalize trims whitespace from the contact fields, as NewApplication.Normalize does.
+// Normalize trims whitespace from the contact fields, as NewApplication.Normalize does,
+// and clears the pending action when the patch closes the application (rejected or
+// withdrawn) without setting an action itself, since nothing is left to act on.
 func (p *Patch) Normalize() {
 	for _, v := range []*string{p.ContactName, p.ContactEmail} {
 		if v != nil {
 			*v = strings.TrimSpace(*v)
 		}
+	}
+	if p.Status != nil && (*p.Status == StatusRejected || *p.Status == StatusWithdrawn) && p.Action == nil {
+		none := ActionNone
+		p.Action = &none
 	}
 }
 
