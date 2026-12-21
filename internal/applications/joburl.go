@@ -17,6 +17,13 @@ var trackingParams = map[string]bool{
 // linkedInJobID matches /jobs/view/123 and /jobs/view/some-title-at-acme-123.
 var linkedInJobID = regexp.MustCompile(`^/jobs/view/(?:.*-)?(\d+)$`)
 
+// greenhouseJob matches a Greenhouse job page, /acme/jobs/123.
+var greenhouseJob = regexp.MustCompile(`^/[^/]+/jobs/\d+$`)
+
+// leverAshbyJob matches a Lever or Ashby posting, /acme/<id>, with an optional
+// trailing /apply or /application page that is the same job.
+var leverAshbyJob = regexp.MustCompile(`^(/[^/]+/[^/]+)(?:/(?:apply|application))?$`)
+
 // CanonicalJobURL reduces a job posting link to one form, so the same posting shared
 // with different tracking parameters, a trailing slash, "www." or a fragment is still
 // detected as a duplicate. A value that is not an absolute http(s) URL is returned
@@ -39,6 +46,22 @@ func CanonicalJobURL(raw string) string {
 		if jk := firstNonEmpty(query.Get("jk"), query.Get("vjk")); jk != "" {
 			return "https://" + host + "/viewjob?jk=" + url.QueryEscape(jk)
 		}
+	case host == "greenhouse.io" || strings.HasSuffix(host, ".greenhouse.io"):
+		// job-boards.greenhouse.io is the newer name of boards.greenhouse.io.
+		host = strings.TrimPrefix(host, "job-")
+		if path == "/embed/job_app" && query.Get("for") != "" && query.Get("token") != "" {
+			return "https://" + host + "/" + url.PathEscape(query.Get("for")) + "/jobs/" + url.PathEscape(query.Get("token"))
+		}
+		if greenhouseJob.MatchString(path) {
+			return "https://" + host + path
+		}
+	case host == "jobs.lever.co" || host == "jobs.eu.lever.co" || host == "jobs.ashbyhq.com":
+		if m := leverAshbyJob.FindStringSubmatch(path); m != nil {
+			return "https://" + host + m[1]
+		}
+	case host == "dice.com" && strings.HasPrefix(path, "/job-detail/"):
+		// Dice's query parameters describe the search the link came from.
+		return "https://dice.com" + path
 	}
 
 	for key := range query {

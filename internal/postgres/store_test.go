@@ -216,10 +216,11 @@ func TestMigrateCanonicalizesSavedJobURLs(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `INSERT INTO applications (company, role, job_url) VALUES
 		('Acme', 'SWE', 'https://www.linkedin.com/jobs/view/111/?trk=a'),
 		('Acme', 'SWE', 'https://linkedin.com/jobs/view/go-at-acme-111?refId=b'),
-		('Beta', 'SWE', 'http://beta.example/jobs/2/?utm_source=x')`); err != nil {
+		('Beta', 'SWE', 'http://beta.example/jobs/2/?utm_source=x'),
+		('Gamma', 'SWE', 'https://job-boards.greenhouse.io/gamma/jobs/9?gh_src=li')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = $1`, canonicalJobURLsMigration); err != nil {
+	if _, err := s.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = ANY($1)`, canonicalJobURLsMigrations); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Migrate(ctx); err != nil {
@@ -230,12 +231,47 @@ func TestMigrateCanonicalizesSavedJobURLs(t *testing.T) {
 		1: "https://linkedin.com/jobs/view/111",
 		2: "https://linkedin.com/jobs/view/go-at-acme-111?refId=b", // duplicate keeps its original link
 		3: "https://beta.example/jobs/2",
+		4: "https://boards.greenhouse.io/gamma/jobs/9",
 	}
 	for id, url := range want {
 		a, err := s.Get(ctx, id)
 		if err != nil || a.JobURL != url {
 			t.Errorf("row %d job_url = %q, %v; want %q", id, a.JobURL, err, url)
 		}
+	}
+}
+
+// Production already ran go_001: go_002 alone must apply the newer rules.
+// Runs only when TEST_DATABASE_URL points at a disposable database.
+func TestMigrateAppliesNewCanonicalRulesAfterFirstBackfill(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO applications (company, role, job_url) VALUES
+		('Acme', 'SWE', 'https://jobs.lever.co/acme/abc-123/apply')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = 'go_002_canonical_ats_job_urls'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if a, err := s.Get(ctx, 1); err != nil || a.JobURL != "https://jobs.lever.co/acme/abc-123" {
+		t.Errorf("job_url = %q, %v; want the Lever posting without /apply", a.JobURL, err)
 	}
 }
 
