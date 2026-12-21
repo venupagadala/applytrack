@@ -75,13 +75,18 @@ func (s *Store) Migrate(ctx context.Context) error {
 		}
 	}
 	// Go migrations run after every SQL file, because they need the full schema.
-	if err := s.applyMigration(ctx, canonicalJobURLsMigration, canonicalizeJobURLs); err != nil {
-		return fmt.Errorf("migration %s: %w", canonicalJobURLsMigration, err)
+	// Each canonical-link version reruns the backfill once, after
+	// applications.CanonicalJobURL learns new rules.
+	for _, name := range canonicalJobURLsMigrations {
+		if err := s.applyMigration(ctx, name, canonicalizeJobURLs); err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
 	}
 	return nil
 }
 
-const canonicalJobURLsMigration = "go_001_canonical_job_urls"
+// canonicalJobURLsMigrations: go_002 added the Greenhouse, Lever, Ashby and Dice rules.
+var canonicalJobURLsMigrations = []string{"go_001_canonical_job_urls", "go_002_canonical_ats_job_urls"}
 
 // canonicalizeJobURLs rewrites saved job_url values to applications.CanonicalJobURL.
 // When two rows turn out to be the same posting, the oldest takes the canonical link

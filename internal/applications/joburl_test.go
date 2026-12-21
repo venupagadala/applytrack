@@ -36,6 +36,42 @@ func TestCanonicalJobURL(t *testing.T) {
 			"https://boards.greenhouse.io/acme/jobs/123",
 			"https://boards.greenhouse.io/acme/jobs/123",
 		},
+		"greenhouse job-boards host and params": {
+			"https://job-boards.greenhouse.io/acme/jobs/123?gh_src=li&t=abc",
+			"https://boards.greenhouse.io/acme/jobs/123",
+		},
+		"greenhouse eu host": {
+			"https://job-boards.eu.greenhouse.io/acme/jobs/123/",
+			"https://boards.eu.greenhouse.io/acme/jobs/123",
+		},
+		"greenhouse embed": {
+			"https://boards.greenhouse.io/embed/job_app?for=acme&token=123&gh_src=x",
+			"https://boards.greenhouse.io/acme/jobs/123",
+		},
+		"greenhouse board page keeps generic handling": {
+			"https://boards.greenhouse.io/acme?utm_source=x&dept=eng",
+			"https://boards.greenhouse.io/acme?dept=eng",
+		},
+		"lever apply page and params": {
+			"https://jobs.lever.co/acme/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab/apply?lever-source=LinkedIn&ref=x",
+			"https://jobs.lever.co/acme/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab",
+		},
+		"ashby application page": {
+			"https://jobs.ashbyhq.com/acme/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab/application?utm_source=x",
+			"https://jobs.ashbyhq.com/acme/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab",
+		},
+		"dice search params": {
+			"https://www.dice.com/job-detail/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab?searchlink=search%2F&searchId=42",
+			"https://dice.com/job-detail/0f1e2d3c-aaaa-bbbb-cccc-1234567890ab",
+		},
+		"lever board page keeps generic handling": {
+			"https://jobs.lever.co/acme?team=eng&lever-source=x",
+			"https://jobs.lever.co/acme?team=eng",
+		},
+		"lookalike host is not lever": {
+			"https://jobs.clever.co/acme/42/apply?ref=x",
+			"https://jobs.clever.co/acme/42/apply?ref=x",
+		},
 		"not a URL is unchanged": {"not-a-url", "not-a-url"},
 		"empty is unchanged":     {"", ""},
 	}
