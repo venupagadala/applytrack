@@ -83,6 +83,7 @@ type ListInput struct {
 	Company string `json:"company,omitempty" jsonschema:"case-insensitive substring of the company name"`
 	JobURL  string `json:"job_url,omitempty" jsonschema:"exact job posting URL; use to check whether a job was already applied to"`
 	Limit   int    `json:"limit,omitempty" jsonschema:"max results, 1-200, default 50"`
+	Offset  int    `json:"offset,omitempty" jsonschema:"skip this many results; pass the previous result's next_offset to get the next page"`
 	// Attention lists only open applications with a pending action, soonest due first.
 	Attention bool `json:"attention,omitempty" jsonschema:"true = only applications that need the user's attention (pending reply, assessment, interview, follow-up), soonest due first"`
 }
@@ -90,7 +91,12 @@ type ListInput struct {
 // ListOutput is the result of list_applications.
 type ListOutput struct {
 	Items []applications.Application `json:"items"`
+	// NextOffset is set when the page was full, so more results may follow.
+	NextOffset int `json:"next_offset,omitempty"`
 }
+
+// defaultListLimit is the API's page size when no limit is given.
+const defaultListLimit = 50
 
 // HistoryInput is the input of get_history.
 type HistoryInput struct {
@@ -179,16 +185,24 @@ func New(c *client.Client, version string) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "list_applications",
-		Description: "List tracked applications, newest first, optionally filtered by status, company or exact job_url. With attention=true, list only what needs the user now (pending replies, assessments, interviews, follow-ups), soonest due first.",
+		Description: "List tracked applications, newest first, optionally filtered by status, company or exact job_url. Results come in pages: when next_offset is set, call again with offset=next_offset for more. With attention=true, list only what needs the user now (pending replies, assessments, interviews, follow-ups), soonest due first.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in ListInput) (*mcp.CallToolResult, ListOutput, error) {
 		items, err := c.List(ctx, applications.ListFilter{
 			Status: applications.Status(in.Status), Company: in.Company, JobURL: in.JobURL, Limit: in.Limit,
-			Attention: in.Attention,
+			Offset: in.Offset, Attention: in.Attention,
 		})
 		if items == nil {
 			items = []applications.Application{}
 		}
-		return nil, ListOutput{Items: items}, err
+		out := ListOutput{Items: items}
+		limit := in.Limit
+		if limit == 0 {
+			limit = defaultListLimit
+		}
+		if len(items) == limit {
+			out.NextOffset = in.Offset + limit
+		}
+		return nil, out, err
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
