@@ -85,7 +85,7 @@ Errors are always JSON: `{"error": "...", "field": "..."}`, with status 400, 401
 | ---- | -------------------------- |
 | `log_application` | Record a job right after applying. A retry is safe: an already-logged `job_url` returns the existing record with `already_logged: true` |
 | `update_application` | Change the status or notes when a recruiter replies or an interview is booked |
-| `list_applications` | Look up applications. Filtering by `job_url` answers "have I already applied to this job?" |
+| `list_applications` | Look up applications. Filtering by `job_url` answers "have I already applied to this job?" Results are paged: pass `next_offset` back as `offset` for more |
 | `get_history` | When an application moved through each status |
 | `get_stats` | Summarize the search: totals by stage and applications per week |
 

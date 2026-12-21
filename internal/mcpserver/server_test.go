@@ -107,6 +107,23 @@ func TestToolsEndToEnd(t *testing.T) {
 		t.Fatalf("list = %+v %+v", list, res.Content)
 	}
 
+	// Two applications, newest first: page through them one at a time.
+	page1, res := call[ListOutput](t, cs, "list_applications", map[string]any{"limit": 1})
+	if res.IsError || len(page1.Items) != 1 || page1.Items[0].Company != "Beta" || page1.NextOffset != 1 {
+		t.Fatalf("page 1 = %+v %+v", page1, res.Content)
+	}
+	page2, res := call[ListOutput](t, cs, "list_applications", map[string]any{"limit": 1, "offset": page1.NextOffset})
+	if res.IsError || len(page2.Items) != 1 || page2.Items[0].Company != "Acme" || page2.NextOffset != 2 {
+		t.Fatalf("page 2 = %+v %+v", page2, res.Content)
+	}
+	page3, res := call[ListOutput](t, cs, "list_applications", map[string]any{"limit": 1, "offset": page2.NextOffset})
+	if res.IsError || len(page3.Items) != 0 || page3.NextOffset != 0 {
+		t.Fatalf("page 3 = %+v %+v", page3, res.Content)
+	}
+	if list.NextOffset != 0 {
+		t.Fatalf("a short page must not offer more: %+v", list)
+	}
+
 	hist, res := call[HistoryOutput](t, cs, "get_history", map[string]any{"id": first.Application.ID})
 	if res.IsError || len(hist.Items) != 2 || hist.Items[0].To != applications.StatusApplied ||
 		hist.Items[1].From != applications.StatusApplied || hist.Items[1].To != applications.StatusInterviewing {
