@@ -52,7 +52,9 @@ func (m *MemoryStore) Create(_ context.Context, in NewApplication) (Application,
 		ContactName: in.ContactName, ContactEmail: in.ContactEmail,
 	}
 	m.items[a.ID] = a
-	m.recordInterview(a)
+	if a.Action == ActionInterview {
+		m.setInterview(a.ID, a.ActionDue)
+	}
 	m.history[a.ID] = []StatusChange{{To: a.Status, At: applied}}
 	return a, nil
 }
@@ -130,16 +132,11 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	if p.Location != nil {
 		a.Location = *p.Location
 	}
-	if _, dated := m.interviews[id]; p.Action != nil && a.Action == ActionInterview && !dated {
-		m.interviews[id] = m.now().UTC()
-	}
+	before := a
 	if p.Status != nil && *p.Status != a.Status {
 		m.history[id] = append(m.history[id], StatusChange{From: a.Status, To: *p.Status, At: m.now().UTC()})
 		a.Status = *p.Status
 		delete(m.nudges, id)
-		if a.Status != StatusInterviewing {
-			delete(m.interviews, id)
-		}
 	}
 	if p.Notes != nil {
 		a.Notes = *p.Notes
@@ -148,6 +145,9 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 		a.Action = *p.Action
 		if a.Action == ActionInterview {
 			delete(m.nudges, id)
+			if before.Action != ActionNone && before.Action != ActionInterview {
+				a.ActionDue = nil // it was the other action's due date
+			}
 		}
 	}
 	if p.ActionNote != nil {
@@ -170,18 +170,33 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	}
 	a.UpdatedAt = m.now().UTC()
 	m.items[id] = a
-	m.recordInterview(a)
+	m.updateInterview(before, a, p)
 	return a, nil
 }
 
-// recordInterview remembers when a pending interview takes place.
-func (m *MemoryStore) recordInterview(a Application) {
-	if a.Action != ActionInterview {
-		return
+// updateInterview keeps the interview date in step with a patch that turned before into a.
+func (m *MemoryStore) updateInterview(before, a Application, p Patch) {
+	at, dated := m.interviews[a.ID]
+	set := p.Action != nil && *p.Action == ActionInterview
+	rescheduled := p.Action == nil && p.ActionDue != nil && before.Action == ActionInterview
+	answered := a.Status != before.Status && a.Status != StatusInterviewing &&
+		(!dated || at.Before(m.now().AddDate(0, 0, 1)))
+	markedDone := p.Action != nil && before.Action == ActionInterview
+	switch {
+	case set || rescheduled:
+		m.setInterview(a.ID, a.ActionDue)
+	case answered:
+		delete(m.interviews, a.ID)
+	case markedDone && before.ActionDue == nil && !dated:
+		m.interviews[a.ID] = a.UpdatedAt
 	}
-	delete(m.interviews, a.ID)
-	if a.ActionDue != nil {
-		m.interviews[a.ID] = *a.ActionDue
+}
+
+// setInterview records when an interview takes place; nil means the date is unknown.
+func (m *MemoryStore) setInterview(id int64, at *time.Time) {
+	delete(m.interviews, id)
+	if at != nil {
+		m.interviews[id] = *at
 	}
 }
 

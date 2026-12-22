@@ -268,8 +268,16 @@ func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
 		age(a.ID, c.updated)
 		ids[c.company] = a.ID
 	}
+	quiet, err := s.Create(ctx, applications.NewApplication{Company: "Undated", Role: "Other", Status: applications.StatusScreening})
+	if err != nil {
+		t.Fatal(err)
+	}
+	age(quiet.ID, 12)
 	if _, err := s.FlagFollowUps(ctx, p); err != nil {
 		t.Fatal(err)
+	}
+	if a, err := s.Get(ctx, quiet.ID); err != nil || a.Action != applications.ActionNone {
+		t.Errorf("screening action = %q, %v; want none while the company has an interview reminder", a.Action, err)
 	}
 	for _, c := range cases {
 		a, err := s.Get(ctx, ids[c.company])
@@ -287,7 +295,10 @@ func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
 		if _, err := s.Update(ctx, id, patch); err != nil {
 			t.Fatal(err)
 		}
-		age(id, 4)
+		if _, err := s.pool.Exec(ctx, `UPDATE applications SET updated_at = updated_at - interval '4 days',
+			interview_at = interview_at - interval '4 days', action_due = action_due - interval '4 days' WHERE id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := s.FlagFollowUps(ctx, p); err != nil {
 			t.Fatal(err)
 		}
@@ -318,6 +329,33 @@ func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
 	}
 	if run(ids["PendingNoDate"], applications.Patch{Status: &assessment, Action: &none}) {
 		t.Error("a move to assessment should end the interview's reminders")
+	}
+
+	// A status move while the interview is still pending.
+	id = ids["DoneScreening"]
+	if !run(id, applications.Patch{Action: &interview, ActionDue: daysAgo(1), Status: &interviewing}) {
+		t.Error("a held interview left on the list should be reminded about")
+	}
+	if _, err := s.Update(ctx, id, applications.Patch{Action: &interview, ActionDue: daysAgo(1)}); err != nil {
+		t.Fatal(err)
+	}
+	if run(id, applications.Patch{Status: &assessment}) || run(id, done) {
+		t.Error("a move to assessment should end a held interview's reminders, even if it is marked done later")
+	}
+	if run(id, applications.Patch{Action: &interview, ActionDue: daysAgo(-6)}) || run(id, applications.Patch{Status: &screening}) {
+		t.Error("an interview should not be reminded about before 3 days have passed")
+	}
+	if !run(id, done) {
+		t.Error("a status move before the interview should keep its reminder")
+	}
+
+	// id now has a pending follow-up with a due date.
+	if run(id, applications.Patch{Action: &interview}) {
+		t.Error("a pending interview with no date should not be reminded about")
+	}
+	a, err := s.Get(ctx, id)
+	if err != nil || a.ActionDue != nil {
+		t.Errorf("undated interview due = %v, %v; want none, not the follow-up's date", a.ActionDue, err)
 	}
 }
 

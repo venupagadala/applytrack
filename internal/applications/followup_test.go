@@ -112,9 +112,17 @@ func TestFlagFollowUpsAfterInterview(t *testing.T) {
 		}
 		ids[c.company] = a.ID
 	}
+	setClock(12)
+	quiet, err := m.Create(ctx, NewApplication{Company: "Undated", Role: "Other", Status: StatusScreening})
+	if err != nil {
+		t.Fatal(err)
+	}
 	setClock(0)
 	if _, err := m.FlagFollowUps(ctx, p); err != nil {
 		t.Fatal(err)
+	}
+	if a, _ := m.Get(ctx, quiet.ID); a.Action != ActionNone {
+		t.Errorf("screening action = %q, want none while the company has an interview reminder", a.Action)
 	}
 	for _, c := range cases {
 		a, _ := m.Get(ctx, ids[c.company])
@@ -159,5 +167,31 @@ func TestFlagFollowUpsAfterInterview(t *testing.T) {
 	}
 	if run(ids["PendingNoDate"], Patch{Status: &assessment, Action: &none}) {
 		t.Error("a move to assessment should end the interview's reminders")
+	}
+
+	// A status move while the interview is still pending.
+	id = ids["DoneScreening"]
+	if !run(id, Patch{Action: &interview, ActionDue: daysAgo(1 - day), Status: &interviewing}) {
+		t.Error("a held interview left on the list should be reminded about")
+	}
+	if _, err := m.Update(ctx, id, Patch{Action: &interview, ActionDue: daysAgo(1 - day)}); err != nil {
+		t.Fatal(err)
+	}
+	if run(id, Patch{Status: &assessment}) || run(id, done) {
+		t.Error("a move to assessment should end a held interview's reminders, even if it is marked done later")
+	}
+	if run(id, Patch{Action: &interview, ActionDue: daysAgo(-6 - day)}) || run(id, Patch{Status: &screening}) {
+		t.Error("an interview should not be reminded about before 3 days have passed")
+	}
+	if !run(id, done) {
+		t.Error("a status move before the interview should keep its reminder")
+	}
+
+	// id now has a pending follow-up with a due date.
+	if run(id, Patch{Action: &interview}) {
+		t.Error("a pending interview with no date should not be reminded about")
+	}
+	if a, _ := m.Get(ctx, id); a.ActionDue != nil {
+		t.Errorf("undated interview due = %v, want none, not the follow-up's date", a.ActionDue)
 	}
 }

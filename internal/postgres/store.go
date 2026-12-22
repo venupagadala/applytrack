@@ -265,15 +265,22 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 			notes      = COALESCE($6, notes),
 			action      = COALESCE($7, action),
 			action_note = CASE WHEN $7::text = '' THEN '' ELSE COALESCE($8, action_note) END,
-			action_due  = CASE WHEN $7::text = '' THEN NULL ELSE COALESCE($9, action_due) END,
+			action_due  = CASE
+				WHEN $7::text = '' THEN NULL
+				-- a new interview does not take over another action's due date
+				WHEN $7::text = 'interview' AND action NOT IN ('','interview') THEN $9
+				ELSE COALESCE($9, action_due) END,
 			thread_url  = COALESCE($10, thread_url),
 			contact_name  = COALESCE($11, contact_name),
 			contact_email = COALESCE($12, contact_email),
 			nudge_count = CASE WHEN $5::text <> status OR $7::text = 'interview' THEN 0 ELSE nudge_count END,
 			interview_at = CASE
-				WHEN COALESCE($7::text, action) = 'interview' THEN COALESCE($9, action_due)
-				WHEN $5::text <> status AND $5::text <> 'interviewing' THEN NULL
-				WHEN action = 'interview' THEN COALESCE(interview_at, now())
+				WHEN $7::text = 'interview' AND action NOT IN ('','interview') THEN $9
+				WHEN $7::text = 'interview' THEN COALESCE($9, action_due)
+				WHEN $7::text IS NULL AND action = 'interview' AND $9 IS NOT NULL THEN $9
+				WHEN $5::text <> status AND $5::text <> 'interviewing'
+					AND COALESCE(interview_at, now()) < now() + interval '1 day' THEN NULL
+				WHEN $7::text IS NOT NULL AND action = 'interview' AND action_due IS NULL THEN COALESCE(interview_at, now())
 				ELSE interview_at END,
 			updated_at = now()
 		WHERE id = $1
