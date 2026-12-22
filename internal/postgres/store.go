@@ -171,8 +171,9 @@ func (s *Store) Create(ctx context.Context, in applications.NewApplication) (app
 	row := s.pool.QueryRow(ctx, `
 		WITH created AS (
 			INSERT INTO applications (company, role, job_url, source, location, status, notes, applied_at,
-				action, action_note, action_due, thread_url, contact_name, contact_email)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12, $13, $14)
+				action, action_note, action_due, thread_url, contact_name, contact_email, interview_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE($8::timestamptz, now()), $9, $10, $11, $12, $13, $14,
+				CASE WHEN $9 = 'interview' THEN $11::timestamptz END)
 			RETURNING `+columns+`
 		), first_status AS (
 			INSERT INTO status_changes (application_id, to_status, changed_at)
@@ -268,6 +269,12 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 			thread_url  = COALESCE($10, thread_url),
 			contact_name  = COALESCE($11, contact_name),
 			contact_email = COALESCE($12, contact_email),
+			nudge_count = CASE WHEN $5::text <> status OR $7::text = 'interview' THEN 0 ELSE nudge_count END,
+			interview_at = CASE
+				WHEN COALESCE($7::text, action) = 'interview' THEN COALESCE($9, action_due)
+				WHEN $5::text <> status AND $5::text <> 'interviewing' THEN NULL
+				WHEN action = 'interview' THEN COALESCE(interview_at, now())
+				ELSE interview_at END,
 			updated_at = now()
 		WHERE id = $1
 		RETURNING `+columns,
@@ -384,19 +391,30 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 		WITH busy AS (
 			SELECT DISTINCT company FROM applications
 			WHERE action <> '' AND status NOT IN ('rejected','withdrawn')
-		), picked AS (
-			SELECT DISTINCT ON (company) id FROM applications
+		), interviewed AS (
+			SELECT id, company, $7::text AS note FROM applications
+			WHERE status NOT IN ('offer','rejected','withdrawn')
+			  AND action IN ('','interview')
+			  AND nudge_count < $1
+			  AND updated_at < now() - $6::interval
+			  AND COALESCE(interview_at, CASE WHEN status = 'interviewing' AND action = '' THEN updated_at END) < now() - $6::interval
+		), gone_quiet AS (
+			SELECT DISTINCT ON (company) id, CASE WHEN source = 'recruiter-email' THEN $3::text ELSE $4::text END AS note
+			FROM applications
 			WHERE status = 'screening'
 			  AND action = ''
 			  AND nudge_count < $1
 			  AND updated_at < now() - $2::interval
 			  AND company NOT LIKE 'Unknown%'
 			  AND company NOT IN (SELECT company FROM busy)
+			  AND company NOT IN (SELECT company FROM interviewed)
 			ORDER BY company, applied_at, id
+		), picked AS (
+			SELECT id, note FROM gone_quiet UNION ALL SELECT id, note FROM interviewed
 		)
 		UPDATE applications a SET
 			action      = 'follow_up',
-			action_note = CASE WHEN a.source = 'recruiter-email' THEN $3 ELSE $4 END,
+			action_note = picked.note,
 			action_due  = now() + $5::interval,
 			nudge_count = a.nudge_count + 1,
 			updated_at  = now()
@@ -404,7 +422,8 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 		WHERE a.id = picked.id
 		RETURNING `+qualified("a", columns),
 		p.MaxNudges, p.After, applications.FollowUpNote("recruiter-email", p.After),
-		applications.FollowUpNote("", p.After), p.DueIn)
+		applications.FollowUpNote("", p.After), p.DueIn,
+		p.AfterInterview, applications.InterviewFollowUpNote(p.AfterInterview))
 	if err != nil {
 		return nil, err
 	}

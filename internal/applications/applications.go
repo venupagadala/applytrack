@@ -325,12 +325,22 @@ type Store interface {
 // An application qualifies when it is screening, has no pending action, has been
 // nudged fewer than MaxNudges times, has not been updated for After, its company has
 // no other open action, and its company is known. One that is only applied never
-// qualifies: until the company responds there is nothing for the user to do. Only the oldest qualifying application per company is flagged per run,
-// so ten applications to one company produce one reminder, not ten.
+// qualifies: until the company responds there is nothing for the user to do. Only
+// the oldest qualifying application per company is flagged per run, so ten
+// applications to one company produce one reminder, not ten.
+//
+// After an interview the wait is AfterInterview, whether the user marked the interview
+// done or left it pending, and it replaces the rule above. It counts from the later of
+// the interview and the last update; an interviewing application with no recorded
+// interview counts from the last update. Moving to any status other than interviewing
+// means the company answered, so that interview no longer counts.
+//
+// A new status or a newly set interview starts the MaxNudges count again.
 type FollowUpPolicy struct {
-	After     time.Duration
-	MaxNudges int
-	DueIn     time.Duration // how long the user gets to act
+	After          time.Duration
+	AfterInterview time.Duration
+	MaxNudges      int
+	DueIn          time.Duration // how long the user gets to act
 }
 
 // FollowUpNote is the action note for an automatic reminder.
@@ -340,6 +350,11 @@ func FollowUpNote(source string, after time.Duration) string {
 		return fmt.Sprintf("No reply in %d+ days: send the recruiter a short follow-up", days)
 	}
 	return fmt.Sprintf("No response in %d+ days: check the candidate portal, or message a recruiter or hiring manager on LinkedIn", days)
+}
+
+// InterviewFollowUpNote is the action note for an automatic reminder after an interview.
+func InterviewFollowUpNote(after time.Duration) string {
+	return fmt.Sprintf("No reply %d+ days after your interview: send the recruiter a short follow-up", int(after.Hours()/24))
 }
 
 // UnknownCompany reports whether the company is a placeholder that cannot be followed up with.

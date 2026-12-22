@@ -201,6 +201,127 @@ func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
 }
 
 // Runs only when TEST_DATABASE_URL points at a disposable database.
+func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	daysAgo := func(d int) *time.Time { t := time.Now().AddDate(0, 0, -d); return &t }
+	// age moves the last update, and an interview marked done in it, back d days.
+	age := func(id int64, d int) {
+		if _, err := s.pool.Exec(ctx, `UPDATE applications SET updated_at = $2,
+			interview_at = CASE WHEN interview_at = updated_at THEN $2 ELSE interview_at END WHERE id = $1`, id, daysAgo(d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := applications.FollowUpPolicy{After: 10 * 24 * time.Hour, AfterInterview: 3 * 24 * time.Hour, MaxNudges: 2, DueIn: 48 * time.Hour}
+	cases := []struct {
+		company  string
+		status   applications.Status
+		action   applications.Action
+		due      *time.Time
+		done     bool
+		updated  int // days ago
+		reminded bool
+	}{
+		{"Undated", applications.StatusInterviewing, "", nil, false, 4, true},
+		{"UndatedRecent", applications.StatusInterviewing, "", nil, false, 1, false},
+		{"DoneNoReply", applications.StatusInterviewing, applications.ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneScreening", applications.StatusScreening, applications.ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneApplied", applications.StatusApplied, applications.ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneNoDate", applications.StatusScreening, applications.ActionInterview, nil, true, 4, true},
+		{"DoneEarly", applications.StatusInterviewing, applications.ActionInterview, daysAgo(-2), true, 4, false},
+		{"LeftOnList", applications.StatusScreening, applications.ActionInterview, daysAgo(4), false, 6, true},
+		{"HeldYesterday", applications.StatusInterviewing, applications.ActionInterview, daysAgo(1), false, 6, false},
+		{"Upcoming", applications.StatusInterviewing, applications.ActionInterview, daysAgo(-2), false, 6, false},
+		{"PendingNoDate", applications.StatusInterviewing, applications.ActionInterview, nil, false, 6, false},
+		{"HeardBack", applications.StatusInterviewing, applications.ActionInterview, daysAgo(4), false, 1, false},
+		{"Offer", applications.StatusOffer, applications.ActionInterview, daysAgo(4), false, 6, false},
+		{"Rejected", applications.StatusRejected, applications.ActionInterview, daysAgo(4), false, 6, false},
+		{"ScreeningOnly", applications.StatusScreening, "", nil, false, 4, false},
+		{"AppliedOnly", applications.StatusApplied, "", nil, false, 30, false},
+	}
+	none, interview := applications.ActionNone, applications.ActionInterview
+	ids := map[string]int64{}
+	for _, c := range cases {
+		a, err := s.Create(ctx, applications.NewApplication{Company: c.company, Role: "SWE", Status: c.status, Action: c.action, ActionDue: c.due})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.done {
+			if _, err := s.Update(ctx, a.ID, applications.Patch{Action: &none}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		age(a.ID, c.updated)
+		ids[c.company] = a.ID
+	}
+	if _, err := s.FlagFollowUps(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		a, err := s.Get(ctx, ids[c.company])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := a.Action == applications.ActionFollowUp && a.ActionNote == applications.InterviewFollowUpNote(p.AfterInterview); got != c.reminded {
+			t.Errorf("%s: reminded = %v, want %v (%+v)", c.company, got, c.reminded, a)
+		}
+	}
+
+	// run applies the patch, lets 4 days pass and reports whether the job reminded.
+	run := func(id int64, patch applications.Patch) bool {
+		t.Helper()
+		if _, err := s.Update(ctx, id, patch); err != nil {
+			t.Fatal(err)
+		}
+		age(id, 4)
+		if _, err := s.FlagFollowUps(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		a, err := s.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a.Action == applications.ActionFollowUp
+	}
+
+	screening, interviewing, assessment := applications.StatusScreening, applications.StatusInterviewing, applications.StatusAssessment
+	done := applications.Patch{Action: &none}
+	id := ids["DoneNoReply"]
+	if !run(id, done) || run(id, done) {
+		t.Error("want exactly two reminders per interview")
+	}
+	if !run(id, applications.Patch{Action: &interview, ActionDue: daysAgo(4)}) {
+		t.Error("a new interview should start the count again")
+	}
+	if !run(id, done) || run(id, done) {
+		t.Error("want exactly two reminders for the new interview")
+	}
+	if run(id, applications.Patch{Status: &screening}) {
+		t.Error("a move to screening should end the interview's reminders")
+	}
+	if !run(id, applications.Patch{Status: &interviewing}) {
+		t.Error("a new status should start the count again")
+	}
+	if run(ids["PendingNoDate"], applications.Patch{Status: &assessment, Action: &none}) {
+		t.Error("a move to assessment should end the interview's reminders")
+	}
+}
+
+// Runs only when TEST_DATABASE_URL points at a disposable database.
 func TestMigrateClearsUnansweredFollowUps(t *testing.T) {
 	dbURL := os.Getenv("TEST_DATABASE_URL")
 	if dbURL == "" {

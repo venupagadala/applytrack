@@ -11,17 +11,18 @@ import (
 // MemoryStore is an in-process Store for tests and quick local runs.
 // Data is lost when the process exits.
 type MemoryStore struct {
-	mu      sync.Mutex
-	nextID  int64
-	items   map[int64]Application
-	nudges  map[int64]int // automatic reminders sent, by application id
-	history map[int64][]StatusChange
-	now     func() time.Time
+	mu         sync.Mutex
+	nextID     int64
+	items      map[int64]Application
+	nudges     map[int64]int       // automatic reminders sent, by application id
+	interviews map[int64]time.Time // when the latest interview takes place, by application id
+	history    map[int64][]StatusChange
+	now        func() time.Time
 }
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]int{}, history: map[int64][]StatusChange{}, now: time.Now}
+	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]int{}, interviews: map[int64]time.Time{}, history: map[int64][]StatusChange{}, now: time.Now}
 }
 
 // SetClock replaces the store's clock (for tests).
@@ -51,6 +52,7 @@ func (m *MemoryStore) Create(_ context.Context, in NewApplication) (Application,
 		ContactName: in.ContactName, ContactEmail: in.ContactEmail,
 	}
 	m.items[a.ID] = a
+	m.recordInterview(a)
 	m.history[a.ID] = []StatusChange{{To: a.Status, At: applied}}
 	return a, nil
 }
@@ -128,15 +130,25 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	if p.Location != nil {
 		a.Location = *p.Location
 	}
+	if _, dated := m.interviews[id]; p.Action != nil && a.Action == ActionInterview && !dated {
+		m.interviews[id] = m.now().UTC()
+	}
 	if p.Status != nil && *p.Status != a.Status {
 		m.history[id] = append(m.history[id], StatusChange{From: a.Status, To: *p.Status, At: m.now().UTC()})
 		a.Status = *p.Status
+		delete(m.nudges, id)
+		if a.Status != StatusInterviewing {
+			delete(m.interviews, id)
+		}
 	}
 	if p.Notes != nil {
 		a.Notes = *p.Notes
 	}
 	if p.Action != nil {
 		a.Action = *p.Action
+		if a.Action == ActionInterview {
+			delete(m.nudges, id)
+		}
 	}
 	if p.ActionNote != nil {
 		a.ActionNote = *p.ActionNote
@@ -158,7 +170,19 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	}
 	a.UpdatedAt = m.now().UTC()
 	m.items[id] = a
+	m.recordInterview(a)
 	return a, nil
+}
+
+// recordInterview remembers when a pending interview takes place.
+func (m *MemoryStore) recordInterview(a Application) {
+	if a.Action != ActionInterview {
+		return
+	}
+	delete(m.interviews, a.ID)
+	if a.ActionDue != nil {
+		m.interviews[a.ID] = *a.ActionDue
+	}
 }
 
 func (m *MemoryStore) Delete(_ context.Context, id int64) error {
@@ -227,6 +251,20 @@ func (m *MemoryStore) FlagFollowUps(_ context.Context, p FollowUpPolicy) ([]Appl
 			busy[a.Company] = true
 		}
 	}
+	interviewCutoff := now.Add(-p.AfterInterview)
+	interviewed := []Application{}
+	for _, a := range m.items {
+		at, dated := m.interviews[a.ID]
+		if !dated && a.Status == StatusInterviewing && a.Action == ActionNone {
+			at, dated = a.UpdatedAt, true
+		}
+		if dated && at.Before(interviewCutoff) && a.UpdatedAt.Before(interviewCutoff) &&
+			(a.Action == ActionNone || a.Action == ActionInterview) && m.nudges[a.ID] < p.MaxNudges &&
+			a.Status != StatusOffer && a.Status != StatusRejected && a.Status != StatusWithdrawn {
+			interviewed = append(interviewed, a)
+			busy[a.Company] = true
+		}
+	}
 	oldest := map[string]Application{}
 	for _, a := range m.items {
 		if a.Status != StatusScreening || a.Action != ActionNone ||
@@ -238,12 +276,18 @@ func (m *MemoryStore) FlagFollowUps(_ context.Context, p FollowUpPolicy) ([]Appl
 		}
 	}
 	out := []Application{}
-	for _, a := range oldest {
+	flag := func(a Application, note string) {
 		due := now.Add(p.DueIn)
-		a.Action, a.ActionNote, a.ActionDue, a.UpdatedAt = ActionFollowUp, FollowUpNote(a.Source, p.After), &due, now
+		a.Action, a.ActionNote, a.ActionDue, a.UpdatedAt = ActionFollowUp, note, &due, now
 		m.items[a.ID] = a
 		m.nudges[a.ID]++
 		out = append(out, a)
+	}
+	for _, a := range interviewed {
+		flag(a, InterviewFollowUpNote(p.AfterInterview))
+	}
+	for _, a := range oldest {
+		flag(a, FollowUpNote(a.Source, p.After))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
