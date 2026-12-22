@@ -131,12 +131,16 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	if p.Status != nil && *p.Status != a.Status {
 		m.history[id] = append(m.history[id], StatusChange{From: a.Status, To: *p.Status, At: m.now().UTC()})
 		a.Status = *p.Status
+		delete(m.nudges, id)
 	}
 	if p.Notes != nil {
 		a.Notes = *p.Notes
 	}
 	if p.Action != nil {
 		a.Action = *p.Action
+		if a.Action == ActionInterview {
+			delete(m.nudges, id)
+		}
 	}
 	if p.ActionNote != nil {
 		a.ActionNote = *p.ActionNote
@@ -227,8 +231,16 @@ func (m *MemoryStore) FlagFollowUps(_ context.Context, p FollowUpPolicy) ([]Appl
 			busy[a.Company] = true
 		}
 	}
+	interviewCutoff := now.Add(-p.AfterInterview)
+	interviewed := []Application{}
 	oldest := map[string]Application{}
 	for _, a := range m.items {
+		waiting := a.Status == StatusInterviewing && a.Action == ActionNone && m.nudges[a.ID] < p.MaxNudges
+		past := a.NeedsAttention() && a.Action == ActionInterview && a.ActionDue != nil && a.ActionDue.Before(interviewCutoff)
+		if (waiting || past) && a.UpdatedAt.Before(interviewCutoff) {
+			interviewed = append(interviewed, a)
+			continue
+		}
 		if a.Status != StatusScreening || a.Action != ActionNone ||
 			m.nudges[a.ID] >= p.MaxNudges || !a.UpdatedAt.Before(now.Add(-p.After)) || busy[a.Company] || UnknownCompany(a.Company) {
 			continue
@@ -238,12 +250,18 @@ func (m *MemoryStore) FlagFollowUps(_ context.Context, p FollowUpPolicy) ([]Appl
 		}
 	}
 	out := []Application{}
-	for _, a := range oldest {
+	flag := func(a Application, note string) {
 		due := now.Add(p.DueIn)
-		a.Action, a.ActionNote, a.ActionDue, a.UpdatedAt = ActionFollowUp, FollowUpNote(a.Source, p.After), &due, now
+		a.Action, a.ActionNote, a.ActionDue, a.UpdatedAt = ActionFollowUp, note, &due, now
 		m.items[a.ID] = a
 		m.nudges[a.ID]++
 		out = append(out, a)
+	}
+	for _, a := range interviewed {
+		flag(a, InterviewFollowUpNote(p.AfterInterview))
+	}
+	for _, a := range oldest {
+		flag(a, FollowUpNote(a.Source, p.After))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil

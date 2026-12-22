@@ -63,3 +63,69 @@ func TestFlagFollowUps(t *testing.T) {
 		t.Fatalf("after done, same day = %+v, want only the other Amazon application", got)
 	}
 }
+
+func TestFlagFollowUpsAfterInterview(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)
+	m := NewMemoryStore()
+	daysAgo := func(d int) *time.Time { t := now.AddDate(0, 0, -d); return &t }
+	setClock := func(d int) { m.SetClock(func() time.Time { return *daysAgo(d) }) }
+	p := FollowUpPolicy{After: 10 * 24 * time.Hour, AfterInterview: 3 * 24 * time.Hour, MaxNudges: 2, DueIn: 48 * time.Hour}
+	cases := []struct {
+		company  string
+		status   Status
+		action   Action
+		due      *time.Time
+		updated  int // days ago
+		reminded bool
+	}{
+		{"DoneNoReply", StatusInterviewing, "", nil, 4, true},
+		{"DoneYesterday", StatusInterviewing, "", nil, 1, false},
+		{"LeftOnList", StatusScreening, ActionInterview, daysAgo(4), 6, true},
+		{"HeldYesterday", StatusInterviewing, ActionInterview, daysAgo(1), 6, false},
+		{"Upcoming", StatusInterviewing, ActionInterview, daysAgo(-2), 6, false},
+		{"HeardBack", StatusInterviewing, ActionInterview, daysAgo(4), 1, false},
+		{"Rejected", StatusRejected, ActionInterview, daysAgo(4), 6, false},
+		{"ScreeningOnly", StatusScreening, "", nil, 4, false},
+	}
+	ids := map[string]int64{}
+	for _, c := range cases {
+		setClock(c.updated)
+		a, err := m.Create(ctx, NewApplication{Company: c.company, Role: "SWE", Status: c.status, Action: c.action, ActionDue: c.due})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[c.company] = a.ID
+	}
+	setClock(0)
+	if _, err := m.FlagFollowUps(ctx, p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cases {
+		a, _ := m.Get(ctx, ids[c.company])
+		if got := a.Action == ActionFollowUp && a.ActionNote == InterviewFollowUpNote(p.AfterInterview); got != c.reminded {
+			t.Errorf("%s: reminded = %v, want %v (%+v)", c.company, got, c.reminded, a)
+		}
+	}
+
+	// Two reminders per interview; a new interview starts the count again.
+	id, none, interview := ids["DoneNoReply"], ActionNone, ActionInterview
+	for i, want := range []bool{true, false, true} {
+		setClock(-4 * i)
+		if i == 2 {
+			if _, err := m.Update(ctx, id, Patch{Action: &interview}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := m.Update(ctx, id, Patch{Action: &none}); err != nil {
+			t.Fatal(err)
+		}
+		setClock(-4 * (i + 1))
+		if _, err := m.FlagFollowUps(ctx, p); err != nil {
+			t.Fatal(err)
+		}
+		if a, _ := m.Get(ctx, id); (a.Action == ActionFollowUp) != want {
+			t.Errorf("round %d: reminded = %v, want %v", i, !want, want)
+		}
+	}
+}

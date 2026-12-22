@@ -268,6 +268,7 @@ func (s *Store) Update(ctx context.Context, id int64, p applications.Patch) (app
 			thread_url  = COALESCE($10, thread_url),
 			contact_name  = COALESCE($11, contact_name),
 			contact_email = COALESCE($12, contact_email),
+			nudge_count = CASE WHEN $5::text <> status OR $7::text = 'interview' THEN 0 ELSE nudge_count END,
 			updated_at = now()
 		WHERE id = $1
 		RETURNING `+columns,
@@ -384,8 +385,9 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 		WITH busy AS (
 			SELECT DISTINCT company FROM applications
 			WHERE action <> '' AND status NOT IN ('rejected','withdrawn')
-		), picked AS (
-			SELECT DISTINCT ON (company) id FROM applications
+		), gone_quiet AS (
+			SELECT DISTINCT ON (company) id, CASE WHEN source = 'recruiter-email' THEN $3::text ELSE $4::text END AS note
+			FROM applications
 			WHERE status = 'screening'
 			  AND action = ''
 			  AND nudge_count < $1
@@ -393,10 +395,17 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 			  AND company NOT LIKE 'Unknown%'
 			  AND company NOT IN (SELECT company FROM busy)
 			ORDER BY company, applied_at, id
+		), interviewed AS (
+			SELECT id, $7::text AS note FROM applications
+			WHERE updated_at < now() - $6::interval
+			  AND ((status = 'interviewing' AND action = '' AND nudge_count < $1)
+			    OR (status NOT IN ('rejected','withdrawn') AND action = 'interview' AND action_due < now() - $6::interval))
+		), picked AS (
+			SELECT id, note FROM gone_quiet UNION ALL SELECT id, note FROM interviewed
 		)
 		UPDATE applications a SET
 			action      = 'follow_up',
-			action_note = CASE WHEN a.source = 'recruiter-email' THEN $3 ELSE $4 END,
+			action_note = picked.note,
 			action_due  = now() + $5::interval,
 			nudge_count = a.nudge_count + 1,
 			updated_at  = now()
@@ -404,7 +413,8 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 		WHERE a.id = picked.id
 		RETURNING `+qualified("a", columns),
 		p.MaxNudges, p.After, applications.FollowUpNote("recruiter-email", p.After),
-		applications.FollowUpNote("", p.After), p.DueIn)
+		applications.FollowUpNote("", p.After), p.DueIn,
+		p.AfterInterview, applications.InterviewFollowUpNote(p.AfterInterview))
 	if err != nil {
 		return nil, err
 	}

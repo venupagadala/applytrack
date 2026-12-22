@@ -110,8 +110,9 @@ func followUpPolicy() (applications.FollowUpPolicy, error) {
 		days = n
 	}
 	return applications.FollowUpPolicy{
-		After:     time.Duration(days) * 24 * time.Hour,
-		MaxNudges: 2,
-		DueIn:     48 * time.Hour,
+		After:          time.Duration(days) * 24 * time.Hour,
+		AfterInterview: 3 * 24 * time.Hour,
+		MaxNudges:      2,
+		DueIn:          48 * time.Hour,
 	}, nil
 }
