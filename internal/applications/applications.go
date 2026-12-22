@@ -333,7 +333,9 @@ type Store interface {
 // done or left it pending, and it replaces the rule above. It counts from the later of
 // the interview and the last update; an interviewing application with no recorded
 // interview counts from the last update. Moving to any status other than interviewing
-// means the company answered, so that interview no longer counts.
+// means the company answered, so an interview already held no longer counts. One more
+// than a day ahead still does; the day's margin is because a date-only due date means
+// the end of that day.
 //
 // A new status or a newly set interview starts the MaxNudges count again.
 type FollowUpPolicy struct {
