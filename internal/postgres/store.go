@@ -386,10 +386,10 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 			WHERE action <> '' AND status NOT IN ('rejected','withdrawn')
 		), picked AS (
 			SELECT DISTINCT ON (company) id FROM applications
-			WHERE status IN ('applied','screening')
+			WHERE status = 'screening'
 			  AND action = ''
 			  AND nudge_count < $1
-			  AND COALESCE(nudged_at, applied_at) < now() - $2::interval
+			  AND updated_at < now() - $2::interval
 			  AND company NOT LIKE 'Unknown%'
 			  AND company NOT IN (SELECT company FROM busy)
 			ORDER BY company, applied_at, id
@@ -399,7 +399,6 @@ func (s *Store) FlagFollowUps(ctx context.Context, p applications.FollowUpPolicy
 			action_note = CASE WHEN a.source = 'recruiter-email' THEN $3 ELSE $4 END,
 			action_due  = now() + $5::interval,
 			nudge_count = a.nudge_count + 1,
-			nudged_at   = now(),
 			updated_at  = now()
 		FROM picked
 		WHERE a.id = picked.id

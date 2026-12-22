@@ -136,21 +136,27 @@ func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	daysAgo := func(d int) *time.Time { t := time.Now().AddDate(0, 0, -d); return &t }
-	mk := func(company, source string, d int, action applications.Action) applications.Application {
+	// mk saves an application last updated d days ago.
+	mk := func(company, source string, d int, status applications.Status, action applications.Action) applications.Application {
 		a, err := s.Create(ctx, applications.NewApplication{Company: company, Role: "SWE", Source: source,
-			Status: applications.StatusApplied, Action: action, AppliedAt: daysAgo(d)})
+			Status: status, Action: action, AppliedAt: daysAgo(30)})
 		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.pool.Exec(ctx, `UPDATE applications SET updated_at = $2 WHERE id = $1`, a.ID, daysAgo(d)); err != nil {
 			t.Fatal(err)
 		}
 		return a
 	}
-	oldest := mk("Amazon", "", 20, "")
-	mk("Amazon", "", 15, "")
-	mk("Fresh", "", 2, "")
-	mk("Busy", "", 30, "")
-	mk("Busy", "", 1, applications.ActionReply)
-	mk("Unknown employer (via Indeed)", "", 30, "")
-	agency := mk("Agency", "recruiter-email", 12, "")
+	screening := applications.StatusScreening
+	mk("Uber", "", 30, applications.StatusApplied, "") // no one has responded: nothing to do
+	oldest := mk("Amazon", "", 20, screening, "")
+	mk("Amazon", "", 15, screening, "")
+	mk("Fresh", "", 2, screening, "")
+	mk("Busy", "", 30, screening, "")
+	mk("Busy", "", 1, screening, applications.ActionReply)
+	mk("Unknown employer (via Indeed)", "", 30, screening, "")
+	agency := mk("Agency", "recruiter-email", 12, screening, "")
 
 	p := applications.FollowUpPolicy{After: 10 * 24 * time.Hour, MaxNudges: 2, DueIn: 48 * time.Hour}
 	flagged, err := s.FlagFollowUps(ctx, p)
@@ -177,7 +183,7 @@ func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
 		if _, err := s.Update(ctx, agency.ID, applications.Patch{Action: &none}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.pool.Exec(ctx, `UPDATE applications SET nudged_at = now() - interval '11 days' WHERE id = $1`, agency.ID); err != nil {
+		if _, err := s.pool.Exec(ctx, `UPDATE applications SET updated_at = now() - interval '11 days' WHERE id = $1`, agency.ID); err != nil {
 			t.Fatal(err)
 		}
 		got, err := s.FlagFollowUps(ctx, p)
@@ -190,6 +196,52 @@ func TestFlagFollowUpsAgainstPostgres(t *testing.T) {
 		}
 		if want := nudge == 2; hit != want {
 			t.Fatalf("nudge %d: flagged agency = %v, want %v", nudge, hit, want)
+		}
+	}
+}
+
+// Runs only when TEST_DATABASE_URL points at a disposable database.
+func TestMigrateClearsUnansweredFollowUps(t *testing.T) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		t.Skip("TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	s, err := Open(ctx, dbURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE applications RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatal(err)
+	}
+	after := 10 * 24 * time.Hour
+	portal, recruiter := applications.FollowUpNote("", after), applications.FollowUpNote("recruiter-email", after)
+	if _, err := s.pool.Exec(ctx, `INSERT INTO applications (company, role, status, action, action_note, action_due, nudge_count) VALUES
+		('Uber',      'SWE', 'applied',   'follow_up', $1, now(), 1),
+		('Agency',    'SWE', 'applied',   'follow_up', $2, now(), 2),
+		('InTouch',   'SWE', 'screening', 'follow_up', $2, now(), 1),
+		('SetByHand', 'SWE', 'applied',   'follow_up', 'ask Sam about the team', now(), 1),
+		('ReplyCo',   'SWE', 'applied',   'reply',     'send availability', now(), 1)`, portal, recruiter); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.pool.Exec(ctx, `DELETE FROM schema_migrations WHERE version = '006_clear_unanswered_follow_ups.sql'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.List(ctx, applications.ListFilter{})
+	if err != nil || len(items) != 5 {
+		t.Fatalf("list = %d items, %v", len(items), err)
+	}
+	for _, a := range items {
+		cleared := a.Action == applications.ActionNone && a.ActionNote == "" && a.ActionDue == nil
+		if want := a.Company == "Uber" || a.Company == "Agency"; cleared != want {
+			t.Errorf("%s: cleared = %v, want %v (%+v)", a.Company, cleared, want, a)
 		}
 	}
 }
