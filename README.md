@@ -124,7 +124,8 @@ Configuration (see `.env.example`):
 
 ## Automatic follow-ups
 
-A background goroutine runs a minute after startup and then every 6 hours. It flags applications that have heard nothing for `FOLLOW_UP_AFTER_DAYS`:
+A background goroutine runs a minute after startup and then every 6 hours. It flags `screening` applications, where a recruiter has been in touch, that have not been updated for `FOLLOW_UP_AFTER_DAYS`:
+- It never flags an application that is only `applied`: until the company responds there is nothing to act on.
 - It flags only the oldest such application per company, so ten applications to one company produce one reminder, not ten.
 - It skips any company that already has an open action, and placeholder companies such as "Unknown employer".
 - It nudges each application at most twice.

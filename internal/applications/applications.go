@@ -322,10 +322,10 @@ type Store interface {
 
 // FollowUpPolicy decides which applications get an automatic follow-up reminder.
 //
-// An application qualifies when it is applied or screening, has no pending action,
-// has been nudged fewer than MaxNudges times, has heard nothing for After (since it
-// was applied or last nudged), its company has no other open action, and its company
-// is known. Only the oldest qualifying application per company is flagged per run,
+// An application qualifies when it is screening, has no pending action, has been
+// nudged fewer than MaxNudges times, has not been updated for After, its company has
+// no other open action, and its company is known. One that is only applied never
+// qualifies: until the company responds there is nothing for the user to do. Only the oldest qualifying application per company is flagged per run,
 // so ten applications to one company produce one reminder, not ten.
 type FollowUpPolicy struct {
 	After     time.Duration
