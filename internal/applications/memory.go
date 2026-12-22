@@ -11,17 +11,18 @@ import (
 // MemoryStore is an in-process Store for tests and quick local runs.
 // Data is lost when the process exits.
 type MemoryStore struct {
-	mu      sync.Mutex
-	nextID  int64
-	items   map[int64]Application
-	nudges  map[int64]int // automatic reminders sent, by application id
-	history map[int64][]StatusChange
-	now     func() time.Time
+	mu         sync.Mutex
+	nextID     int64
+	items      map[int64]Application
+	nudges     map[int64]int       // automatic reminders sent, by application id
+	interviews map[int64]time.Time // when the latest interview takes place, by application id
+	history    map[int64][]StatusChange
+	now        func() time.Time
 }
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]int{}, history: map[int64][]StatusChange{}, now: time.Now}
+	return &MemoryStore{items: map[int64]Application{}, nudges: map[int64]int{}, interviews: map[int64]time.Time{}, history: map[int64][]StatusChange{}, now: time.Now}
 }
 
 // SetClock replaces the store's clock (for tests).
@@ -51,6 +52,7 @@ func (m *MemoryStore) Create(_ context.Context, in NewApplication) (Application,
 		ContactName: in.ContactName, ContactEmail: in.ContactEmail,
 	}
 	m.items[a.ID] = a
+	m.recordInterview(a)
 	m.history[a.ID] = []StatusChange{{To: a.Status, At: applied}}
 	return a, nil
 }
@@ -128,10 +130,16 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	if p.Location != nil {
 		a.Location = *p.Location
 	}
+	if _, dated := m.interviews[id]; p.Action != nil && a.Action == ActionInterview && !dated {
+		m.interviews[id] = m.now().UTC()
+	}
 	if p.Status != nil && *p.Status != a.Status {
 		m.history[id] = append(m.history[id], StatusChange{From: a.Status, To: *p.Status, At: m.now().UTC()})
 		a.Status = *p.Status
 		delete(m.nudges, id)
+		if a.Status != StatusInterviewing {
+			delete(m.interviews, id)
+		}
 	}
 	if p.Notes != nil {
 		a.Notes = *p.Notes
@@ -162,7 +170,19 @@ func (m *MemoryStore) Update(_ context.Context, id int64, p Patch) (Application,
 	}
 	a.UpdatedAt = m.now().UTC()
 	m.items[id] = a
+	m.recordInterview(a)
 	return a, nil
+}
+
+// recordInterview remembers when a pending interview takes place.
+func (m *MemoryStore) recordInterview(a Application) {
+	if a.Action != ActionInterview {
+		return
+	}
+	delete(m.interviews, a.ID)
+	if a.ActionDue != nil {
+		m.interviews[a.ID] = *a.ActionDue
+	}
 }
 
 func (m *MemoryStore) Delete(_ context.Context, id int64) error {
@@ -233,14 +253,20 @@ func (m *MemoryStore) FlagFollowUps(_ context.Context, p FollowUpPolicy) ([]Appl
 	}
 	interviewCutoff := now.Add(-p.AfterInterview)
 	interviewed := []Application{}
+	for _, a := range m.items {
+		at, dated := m.interviews[a.ID]
+		if !dated && a.Status == StatusInterviewing && a.Action == ActionNone {
+			at, dated = a.UpdatedAt, true
+		}
+		if dated && at.Before(interviewCutoff) && a.UpdatedAt.Before(interviewCutoff) &&
+			(a.Action == ActionNone || a.Action == ActionInterview) && m.nudges[a.ID] < p.MaxNudges &&
+			a.Status != StatusOffer && a.Status != StatusRejected && a.Status != StatusWithdrawn {
+			interviewed = append(interviewed, a)
+			busy[a.Company] = true
+		}
+	}
 	oldest := map[string]Application{}
 	for _, a := range m.items {
-		waiting := a.Status == StatusInterviewing && a.Action == ActionNone && m.nudges[a.ID] < p.MaxNudges
-		past := a.NeedsAttention() && a.Action == ActionInterview && a.ActionDue != nil && a.ActionDue.Before(interviewCutoff)
-		if (waiting || past) && a.UpdatedAt.Before(interviewCutoff) {
-			interviewed = append(interviewed, a)
-			continue
-		}
 		if a.Status != StatusScreening || a.Action != ActionNone ||
 			m.nudges[a.ID] >= p.MaxNudges || !a.UpdatedAt.Before(now.Add(-p.After)) || busy[a.Company] || UnknownCompany(a.Company) {
 			continue

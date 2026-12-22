@@ -76,24 +76,39 @@ func TestFlagFollowUpsAfterInterview(t *testing.T) {
 		status   Status
 		action   Action
 		due      *time.Time
+		done     bool
 		updated  int // days ago
 		reminded bool
 	}{
-		{"DoneNoReply", StatusInterviewing, "", nil, 4, true},
-		{"DoneYesterday", StatusInterviewing, "", nil, 1, false},
-		{"LeftOnList", StatusScreening, ActionInterview, daysAgo(4), 6, true},
-		{"HeldYesterday", StatusInterviewing, ActionInterview, daysAgo(1), 6, false},
-		{"Upcoming", StatusInterviewing, ActionInterview, daysAgo(-2), 6, false},
-		{"HeardBack", StatusInterviewing, ActionInterview, daysAgo(4), 1, false},
-		{"Rejected", StatusRejected, ActionInterview, daysAgo(4), 6, false},
-		{"ScreeningOnly", StatusScreening, "", nil, 4, false},
+		{"Undated", StatusInterviewing, "", nil, false, 4, true},
+		{"UndatedRecent", StatusInterviewing, "", nil, false, 1, false},
+		{"DoneNoReply", StatusInterviewing, ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneScreening", StatusScreening, ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneApplied", StatusApplied, ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneNoDate", StatusScreening, ActionInterview, nil, true, 4, true},
+		{"DoneEarly", StatusInterviewing, ActionInterview, daysAgo(-2), true, 4, false},
+		{"LeftOnList", StatusScreening, ActionInterview, daysAgo(4), false, 6, true},
+		{"HeldYesterday", StatusInterviewing, ActionInterview, daysAgo(1), false, 6, false},
+		{"Upcoming", StatusInterviewing, ActionInterview, daysAgo(-2), false, 6, false},
+		{"PendingNoDate", StatusInterviewing, ActionInterview, nil, false, 6, false},
+		{"HeardBack", StatusInterviewing, ActionInterview, daysAgo(4), false, 1, false},
+		{"Offer", StatusOffer, ActionInterview, daysAgo(4), false, 6, false},
+		{"Rejected", StatusRejected, ActionInterview, daysAgo(4), false, 6, false},
+		{"ScreeningOnly", StatusScreening, "", nil, false, 4, false},
+		{"AppliedOnly", StatusApplied, "", nil, false, 30, false},
 	}
+	none, interview := ActionNone, ActionInterview
 	ids := map[string]int64{}
 	for _, c := range cases {
 		setClock(c.updated)
 		a, err := m.Create(ctx, NewApplication{Company: c.company, Role: "SWE", Status: c.status, Action: c.action, ActionDue: c.due})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if c.done {
+			if _, err := m.Update(ctx, a.ID, Patch{Action: &none}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		ids[c.company] = a.ID
 	}
@@ -108,24 +123,41 @@ func TestFlagFollowUpsAfterInterview(t *testing.T) {
 		}
 	}
 
-	// Two reminders per interview; a new interview starts the count again.
-	id, none, interview := ids["DoneNoReply"], ActionNone, ActionInterview
-	for i, want := range []bool{true, false, true} {
-		setClock(-4 * i)
-		if i == 2 {
-			if _, err := m.Update(ctx, id, Patch{Action: &interview}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := m.Update(ctx, id, Patch{Action: &none}); err != nil {
+	// run applies the patch, lets 4 days pass and reports whether the job reminded.
+	day := 0
+	run := func(id int64, patch Patch) bool {
+		t.Helper()
+		if _, err := m.Update(ctx, id, patch); err != nil {
 			t.Fatal(err)
 		}
-		setClock(-4 * (i + 1))
+		day += 4
+		setClock(-day)
 		if _, err := m.FlagFollowUps(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		if a, _ := m.Get(ctx, id); (a.Action == ActionFollowUp) != want {
-			t.Errorf("round %d: reminded = %v, want %v", i, !want, want)
-		}
+		a, _ := m.Get(ctx, id)
+		return a.Action == ActionFollowUp
+	}
+
+	screening, interviewing, assessment := StatusScreening, StatusInterviewing, StatusAssessment
+	done := Patch{Action: &none}
+	id := ids["DoneNoReply"]
+	if !run(id, done) || run(id, done) {
+		t.Error("want exactly two reminders per interview")
+	}
+	if !run(id, Patch{Action: &interview, ActionDue: daysAgo(4)}) {
+		t.Error("a new interview should start the count again")
+	}
+	if !run(id, done) || run(id, done) {
+		t.Error("want exactly two reminders for the new interview")
+	}
+	if run(id, Patch{Status: &screening}) {
+		t.Error("a move to screening should end the interview's reminders")
+	}
+	if !run(id, Patch{Status: &interviewing}) {
+		t.Error("a new status should start the count again")
+	}
+	if run(ids["PendingNoDate"], Patch{Status: &assessment, Action: &none}) {
+		t.Error("a move to assessment should end the interview's reminders")
 	}
 }

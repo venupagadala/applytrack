@@ -219,8 +219,10 @@ func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	daysAgo := func(d int) *time.Time { t := time.Now().AddDate(0, 0, -d); return &t }
+	// age moves the last update, and an interview marked done in it, back d days.
 	age := func(id int64, d int) {
-		if _, err := s.pool.Exec(ctx, `UPDATE applications SET updated_at = $2 WHERE id = $1`, id, daysAgo(d)); err != nil {
+		if _, err := s.pool.Exec(ctx, `UPDATE applications SET updated_at = $2,
+			interview_at = CASE WHEN interview_at = updated_at THEN $2 ELSE interview_at END WHERE id = $1`, id, daysAgo(d)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -230,23 +232,38 @@ func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
 		status   applications.Status
 		action   applications.Action
 		due      *time.Time
+		done     bool
 		updated  int // days ago
 		reminded bool
 	}{
-		{"DoneNoReply", applications.StatusInterviewing, "", nil, 4, true},
-		{"DoneYesterday", applications.StatusInterviewing, "", nil, 1, false},
-		{"LeftOnList", applications.StatusScreening, applications.ActionInterview, daysAgo(4), 6, true},
-		{"HeldYesterday", applications.StatusInterviewing, applications.ActionInterview, daysAgo(1), 6, false},
-		{"Upcoming", applications.StatusInterviewing, applications.ActionInterview, daysAgo(-2), 6, false},
-		{"HeardBack", applications.StatusInterviewing, applications.ActionInterview, daysAgo(4), 1, false},
-		{"Rejected", applications.StatusRejected, applications.ActionInterview, daysAgo(4), 6, false},
-		{"ScreeningOnly", applications.StatusScreening, "", nil, 4, false},
+		{"Undated", applications.StatusInterviewing, "", nil, false, 4, true},
+		{"UndatedRecent", applications.StatusInterviewing, "", nil, false, 1, false},
+		{"DoneNoReply", applications.StatusInterviewing, applications.ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneScreening", applications.StatusScreening, applications.ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneApplied", applications.StatusApplied, applications.ActionInterview, daysAgo(6), true, 4, true},
+		{"DoneNoDate", applications.StatusScreening, applications.ActionInterview, nil, true, 4, true},
+		{"DoneEarly", applications.StatusInterviewing, applications.ActionInterview, daysAgo(-2), true, 4, false},
+		{"LeftOnList", applications.StatusScreening, applications.ActionInterview, daysAgo(4), false, 6, true},
+		{"HeldYesterday", applications.StatusInterviewing, applications.ActionInterview, daysAgo(1), false, 6, false},
+		{"Upcoming", applications.StatusInterviewing, applications.ActionInterview, daysAgo(-2), false, 6, false},
+		{"PendingNoDate", applications.StatusInterviewing, applications.ActionInterview, nil, false, 6, false},
+		{"HeardBack", applications.StatusInterviewing, applications.ActionInterview, daysAgo(4), false, 1, false},
+		{"Offer", applications.StatusOffer, applications.ActionInterview, daysAgo(4), false, 6, false},
+		{"Rejected", applications.StatusRejected, applications.ActionInterview, daysAgo(4), false, 6, false},
+		{"ScreeningOnly", applications.StatusScreening, "", nil, false, 4, false},
+		{"AppliedOnly", applications.StatusApplied, "", nil, false, 30, false},
 	}
+	none, interview := applications.ActionNone, applications.ActionInterview
 	ids := map[string]int64{}
 	for _, c := range cases {
 		a, err := s.Create(ctx, applications.NewApplication{Company: c.company, Role: "SWE", Status: c.status, Action: c.action, ActionDue: c.due})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if c.done {
+			if _, err := s.Update(ctx, a.ID, applications.Patch{Action: &none}); err != nil {
+				t.Fatal(err)
+			}
 		}
 		age(a.ID, c.updated)
 		ids[c.company] = a.ID
@@ -264,24 +281,43 @@ func TestFlagFollowUpsAfterInterviewAgainstPostgres(t *testing.T) {
 		}
 	}
 
-	// Two reminders per interview; a new interview starts the count again.
-	id, none, interview := ids["DoneNoReply"], applications.ActionNone, applications.ActionInterview
-	for i, want := range []bool{true, false, true} {
-		if i == 2 {
-			if _, err := s.Update(ctx, id, applications.Patch{Action: &interview}); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if _, err := s.Update(ctx, id, applications.Patch{Action: &none}); err != nil {
+	// run applies the patch, lets 4 days pass and reports whether the job reminded.
+	run := func(id int64, patch applications.Patch) bool {
+		t.Helper()
+		if _, err := s.Update(ctx, id, patch); err != nil {
 			t.Fatal(err)
 		}
 		age(id, 4)
 		if _, err := s.FlagFollowUps(ctx, p); err != nil {
 			t.Fatal(err)
 		}
-		if a, err := s.Get(ctx, id); err != nil || (a.Action == applications.ActionFollowUp) != want {
-			t.Errorf("round %d: action = %q, %v; want reminded = %v", i, a.Action, err, want)
+		a, err := s.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
 		}
+		return a.Action == applications.ActionFollowUp
+	}
+
+	screening, interviewing, assessment := applications.StatusScreening, applications.StatusInterviewing, applications.StatusAssessment
+	done := applications.Patch{Action: &none}
+	id := ids["DoneNoReply"]
+	if !run(id, done) || run(id, done) {
+		t.Error("want exactly two reminders per interview")
+	}
+	if !run(id, applications.Patch{Action: &interview, ActionDue: daysAgo(4)}) {
+		t.Error("a new interview should start the count again")
+	}
+	if !run(id, done) || run(id, done) {
+		t.Error("want exactly two reminders for the new interview")
+	}
+	if run(id, applications.Patch{Status: &screening}) {
+		t.Error("a move to screening should end the interview's reminders")
+	}
+	if !run(id, applications.Patch{Status: &interviewing}) {
+		t.Error("a new status should start the count again")
+	}
+	if run(ids["PendingNoDate"], applications.Patch{Status: &assessment, Action: &none}) {
+		t.Error("a move to assessment should end the interview's reminders")
 	}
 }
 

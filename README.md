@@ -128,7 +128,7 @@ A background goroutine runs a minute after startup and then every 6 hours. It fl
 - It never flags an application that is only `applied`: until the company responds there is nothing to act on.
 - It flags only the oldest such application per company, so ten applications to one company produce one reminder, not ten.
 - It skips any company that already has an open action, and placeholder companies such as "Unknown employer".
-- After an interview it waits only 3 days. It flags an `interviewing` application with no pending action, or an interview left on the list, once 3 days pass with no update.
+- After an interview it waits only 3 days. It flags an application once 3 days pass after its interview with no update, whether you marked the interview done or left it on the list. An `interviewing` application with no interview recorded counts from its last update.
 - It nudges each application at most twice, and starts counting again when the status changes or a new interview is set.
 - It runs as one idempotent SQL `UPDATE`, so overlapping runs are harmless.
 - The reminder's wording depends on where the application came from: "message the recruiter" for recruiter emails, otherwise "check the portal, or reach out on LinkedIn".

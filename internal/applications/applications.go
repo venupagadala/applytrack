@@ -329,9 +329,11 @@ type Store interface {
 // the oldest qualifying application per company is flagged per run, so ten
 // applications to one company produce one reminder, not ten.
 //
-// After an interview the wait is AfterInterview, and every application counts on its
-// own. One qualifies when it is interviewing with no pending action, or when its
-// interview action is that long past due, and it has not been updated since.
+// After an interview the wait is AfterInterview, whether the user marked the interview
+// done or left it pending, and it replaces the rule above. It counts from the later of
+// the interview and the last update; an interviewing application with no recorded
+// interview counts from the last update. Moving to any status other than interviewing
+// means the company answered, so that interview no longer counts.
 //
 // A new status or a newly set interview starts the MaxNudges count again.
 type FollowUpPolicy struct {
